@@ -1,0 +1,135 @@
+name: nexus-intelligence
+
+x-backend: &backend
+  image: nexus-intelligence-backend:0.1.0
+  pull_policy: never
+  init: true
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+x-runtime-env: &runtime-env
+  NEXUS_DB_PASSWORD: ${NEXUS_DB_APP_PASSWORD:?Set a generated NEXUS_DB_APP_PASSWORD}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  db:
+    image: postgis/postgis:18-3.7@sha256:50e0ff06abeb94b6722ec9b64ae06adea4271b0c7f200934b81be72a2d7a827a
+    platform: linux/amd64
+    environment:
+      POSTGRES_DB: nexus
+      POSTGRES_USER: nexus_admin
+      POSTGRES_PASSWORD: ${NEXUS_DB_ADMIN_PASSWORD:?Set a generated NEXUS_DB_ADMIN_PASSWORD}
+      NEXUS_DB_ADMIN_PASSWORD: ${NEXUS_DB_ADMIN_PASSWORD:?Set a generated NEXUS_DB_ADMIN_PASSWORD}
+      NEXUS_DB_MIGRATOR_PASSWORD: ${NEXUS_DB_MIGRATOR_PASSWORD:?Set a generated NEXUS_DB_MIGRATOR_PASSWORD}
+      NEXUS_DB_APP_PASSWORD: ${NEXUS_DB_APP_PASSWORD:?Set a generated NEXUS_DB_APP_PASSWORD}
+    command: [postgres, -c, shared_buffers=128MB, -c, max_connections=30]
+    volumes:
+      - postgres:/var/lib/postgresql
+      - ./infra/postgres/30-nexus-roles.sh:/docker-entrypoint-initdb.d/30-nexus-roles.sh:ro
+    networks: [data]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: [no-new-privileges:true]
+    shm_size: 128m
+    mem_limit: 896m
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
+    restart: unless-stopped
+    logging: *logging
+
+  migrate:
+    <<: *backend
+    command: [alembic, upgrade, head]
+    environment:
+      NEXUS_DB_USER: nexus_migrator
+      NEXUS_DB_PASSWORD: ${NEXUS_DB_MIGRATOR_PASSWORD:?Set a generated NEXUS_DB_MIGRATOR_PASSWORD}
+    networks: [data]
+    depends_on:
+      db:
+        condition: service_healthy
+    mem_limit: 256m
+    logging: *logging
+
+  api:
+    <<: *backend
+    build: ./backend
+    pull_policy: build
+    environment: *runtime-env
+    networks: [api, data]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/ready', timeout=6).close()"]
+      interval: 15s
+      timeout: 7s
+      retries: 3
+      start_period: 10s
+    mem_limit: 384m
+    restart: unless-stopped
+    logging: *logging
+
+  worker:
+    <<: *backend
+    command: [python, -m, app.worker]
+    environment:
+      <<: *runtime-env
+      NEXUS_WORKER_INTERVAL_SECONDS: ${NEXUS_WORKER_INTERVAL_SECONDS:-60}
+    networks: [data]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, python, -m, app.worker, --check]
+      interval: 20s
+      timeout: 7s
+      retries: 3
+      start_period: 10s
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logging
+
+  web:
+    build:
+      context: ./frontend
+      target: production
+    image: nexus-intelligence-web:0.1.0
+    init: true
+    ports: ["127.0.0.1:8090:8080"]
+    networks: [edge, api]
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/healthz']
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    mem_limit: 128m
+    restart: unless-stopped
+    logging: *logging
+
+networks:
+  edge:
+  api:
+    internal: true
+  data:
+    internal: true
+
+volumes:
+  postgres:

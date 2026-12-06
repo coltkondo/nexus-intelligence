@@ -1,0 +1,14 @@
+# Architectural decisions
+
+| Decision | Rationale |
+| --- | --- |
+| A modular frontend and backend with a dedicated worker | API and scheduling have independent lifecycles and share the Python image and database code. |
+| PostgreSQL 18 with PostGIS 3.7 | One spatial database covers storage, readiness, and scheduler coordination. The PG18 data volume is mounted at `/var/lib/postgresql`. |
+| Bootstrap database roles and use a one-shot Alembic job | Schema changes run with a dedicated owner. The API and worker run with narrow database grants. |
+| Store scheduler heartbeat claims in PostgreSQL | A database key and transaction cover replicas and restarts without adding a queue. |
+| Serve static assets and the API on the same origin | Nginx and Vite keep the API private while providing one browser URL per environment. |
+| Vendor an offline Natural Earth basemap | The first console works without map keys, tile quotas, or tile requests from a private browser session. |
+| Pin npm and Python dependencies and external container images | Lockfiles preserve transitive dependency versions, and image digests make the container base layers reproducible. |
+| Set production container resource limits and separate network segments | The service caps leave host capacity for Ubuntu and existing services. The web service and database communicate only through the API. |
+
+The PostGIS image series and its data mount follow the upstream image documentation. [Docker PostGIS](https://github.com/postgis/docker-postgis)

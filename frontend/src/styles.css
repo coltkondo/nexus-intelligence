@@ -1,0 +1,295 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+  --color-canvas: #0a101b;
+  --color-panel: #111b29;
+  --color-line: #263749;
+  --color-ink: #eaf1f8;
+  --color-muted: #9cafc2;
+  --color-signal: #68dbc6;
+  --color-warning: #f2be78;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  @apply bg-canvas font-sans text-ink antialiased;
+  min-width: 280px;
+  margin: 0;
+}
+
+button:not(:disabled) {
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.52;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-signal);
+  outline-offset: 3px;
+}
+
+.skip-link {
+  @apply absolute z-20 rounded-md bg-panel p-3 text-signal;
+  inset: 8px auto auto 8px;
+  transform: translateY(-120%);
+}
+
+.skip-link:focus {
+  transform: translateY(0);
+}
+
+.app-shell {
+  display: grid;
+  grid-template: auto 1fr / 224px minmax(0, 1fr);
+  min-height: 100dvh;
+}
+
+.topbar {
+  @apply flex items-center justify-between border-b border-line px-6;
+  grid-column: 1 / -1;
+  min-height: 67px;
+  background: #0e1723;
+}
+
+.brand {
+  @apply flex items-center gap-3 text-lg font-semibold;
+  letter-spacing: 0.055em;
+}
+
+.brand > span:last-child span {
+  @apply text-muted;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+
+.brand-mark {
+  @apply grid size-9 place-items-center rounded-lg border text-signal;
+  background: #102e33;
+  border-color: #285654;
+}
+
+.workspace-label {
+  @apply font-mono text-xs text-muted;
+}
+
+.sidebar {
+  @apply border-r border-line px-4 py-6;
+  background: #0e1723;
+}
+
+.active-nav {
+  @apply flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-semibold text-signal;
+  background: #162f37;
+  border: 1px solid #275050;
+}
+
+.planned-modules {
+  @apply mt-8;
+}
+
+.planned-modules h2 {
+  @apply mb-3 px-3 font-mono text-[11px] uppercase text-muted;
+  letter-spacing: 0.12em;
+}
+
+.planned-modules li {
+  @apply flex items-center gap-3 px-3 py-2 text-sm text-muted;
+}
+
+.planned-modules li svg {
+  @apply shrink-0;
+  color: #8299af;
+}
+
+.planned-modules small {
+  @apply mt-0.5 block text-xs;
+  color: #8498ad;
+}
+
+.workspace {
+  @apply p-6;
+  background: radial-gradient(ellipse at top, #111e2f, var(--color-canvas) 60%);
+}
+
+.workspace-heading {
+  @apply mb-6;
+}
+
+.workspace-heading h1 {
+  @apply text-3xl font-semibold tracking-tight;
+}
+
+.workspace-heading p {
+  @apply mt-2 text-sm text-muted;
+}
+
+.workspace-panels {
+  @apply grid items-start gap-4;
+  grid-template-columns: minmax(0, 1fr) minmax(250px, 278px);
+}
+
+.map-panel,
+.status-panel {
+  @apply overflow-hidden rounded-xl border border-line bg-panel;
+}
+
+.panel-header {
+  @apply flex items-center justify-between border-b border-line px-4;
+  min-height: 54px;
+}
+
+.panel-header h2 {
+  @apply text-sm font-semibold;
+}
+
+.map-stage {
+  @apply relative;
+  height: clamp(315px, 65dvh, 800px);
+  background: #0a1724;
+}
+
+.map-stage > .world-map {
+  position: absolute;
+  inset: 0;
+}
+
+.map-message {
+  @apply absolute inset-x-12 top-1/2 text-center text-sm text-muted;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.map-loading {
+  @apply grid place-items-center text-sm text-muted;
+  min-height: clamp(370px, 71dvh, 860px);
+}
+
+.map-controls {
+  @apply absolute top-3 right-3 flex flex-col gap-2;
+}
+
+.icon-button,
+.grid-button {
+  @apply inline-flex items-center justify-center rounded-md border border-line bg-panel text-muted;
+  min-height: 34px;
+}
+
+.icon-button {
+  min-width: 34px;
+}
+
+.grid-button {
+  @apply gap-2 px-2.5 text-xs;
+}
+
+.grid-button[aria-pressed="true"] {
+  border-color: #285654;
+  color: var(--color-signal);
+}
+
+.icon-button:hover:not(:disabled),
+.grid-button:hover:not(:disabled) {
+  @apply border-muted text-ink;
+}
+
+.map-footer {
+  @apply flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line px-4 py-3 font-mono text-[11px] text-muted;
+  min-height: 42px;
+}
+
+.map-footer output span {
+  @apply mx-1;
+}
+
+.attribution {
+  margin-inline-start: auto;
+}
+
+.status-checks {
+  @apply grid gap-4 px-4 pt-5;
+}
+
+.status-row {
+  @apply grid items-center gap-2 text-xs;
+  grid-template-columns: auto 1fr auto;
+}
+
+.status-row svg {
+  @apply text-muted;
+}
+
+.check-value {
+  @apply flex items-center gap-1.5 font-medium text-muted;
+}
+
+.check-value span {
+  @apply size-1.5 rounded-full;
+  background: currentColor;
+}
+
+.check-value.good {
+  @apply text-signal;
+}
+
+.check-value.warning {
+  @apply text-warning;
+}
+
+.last-checked {
+  @apply px-4 pt-4 font-mono text-[11px] text-muted;
+}
+
+.feed-status {
+  @apply mt-5 border-t border-line p-4;
+}
+
+.feed-status h3 {
+  @apply flex items-center gap-2 text-sm font-semibold;
+}
+
+.feed-status h3 svg,
+.feed-status p {
+  @apply text-muted;
+}
+
+.feed-status p {
+  @apply mt-2 text-xs;
+}
+
+@media (max-width: 1120px) {
+  .app-shell {
+    grid-template-columns: 184px minmax(0, 1fr);
+  }
+  .workspace-panels {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 660px) {
+  .app-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sidebar {
+    display: none;
+  }
+  .workspace,
+  .topbar {
+    @apply px-4;
+  }
+  .workspace-label {
+    display: none;
+  }
+  .workspace-heading h1 {
+    @apply text-2xl;
+  }
+  .map-stage {
+    height: clamp(280px, 48dvh, 440px);
+  }
+}
