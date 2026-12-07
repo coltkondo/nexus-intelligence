@@ -1,4 +1,8 @@
 services:
+  worker:
+    environment:
+      NEXUS_ALLOW_MANUAL_COLLECTION: "true"
+
   api:
     command: [uvicorn, 'app.api:create_app', --factory, --host, 0.0.0.0, --port, '8000', --reload, --reload-dir, /app/app, --no-proxy-headers]
     volumes:

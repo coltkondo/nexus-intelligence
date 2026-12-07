@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import Settings
 from app.db import expected_schema_heads, make_engine
+from app.earthquakes import router as earthquake_router
 
 logger = logging.getLogger(__name__)
 
@@ -44,9 +45,11 @@ def create_app() -> FastAPI:
         version="0.1.0",
         docs_url=None,
         redoc_url=None,
-        openapi_url=None,
+        openapi_url="/api/openapi.json",
         lifespan=lifespan,
     )
+    app.state.settings = settings
+    app.include_router(earthquake_router)
 
     @app.get("/api/health", response_model=Status)
     def health(response: Response) -> Status:

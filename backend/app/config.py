@@ -16,6 +16,11 @@ class Settings(BaseSettings):
     db_user: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,62}$")] = "nexus_app"
     db_password: Annotated[SecretStr, Field(min_length=24)]
     worker_interval_seconds: Annotated[int, Field(ge=10, le=3600)] = 60
+    usgs_enabled: bool = True
+    usgs_interval_seconds: Annotated[int, Field(ge=60, le=86400)] = 300
+    collector_timeout_seconds: Annotated[float, Field(ge=1, le=10)] = 8
+    collector_max_attempts: Annotated[int, Field(ge=1, le=3)] = 3
+    allow_manual_collection: bool = False
 
     @property
     def database_url(self) -> URL:

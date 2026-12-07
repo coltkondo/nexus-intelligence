@@ -4,6 +4,14 @@
 
 Establish the local map console, API, spatial database, schema migrations, scheduler, container builds, and automated checks. See [progress](PROGRESS.md) for the latest verification.
 
+## Geospatial workspace
+
+Build the responsive Overview around an interactive basemap and the layer, command, and inspection workflows. Add future-module routes and an opt-in demo. The first real ingestion connector is a separate milestone.
+
+## ATLAS earthquake intelligence
+
+Collect and retain USGS earthquake snapshots through the worker, expose read and freshness endpoints, and display real observations in ATLAS and Overview. Use this collector as the starting point for subsequent reviewed data sources.
+
 ## Future modules
 
 | Module | Intended capability |

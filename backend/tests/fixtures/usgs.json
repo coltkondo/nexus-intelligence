@@ -1,0 +1,25 @@
+{
+  "type": "FeatureCollection",
+  "metadata": {"generated": 1767312000000, "status": 200, "count": 3},
+  "features": [
+    {
+      "type": "Feature", "id": "fixture-west",
+      "geometry": {"type": "Point", "coordinates": [179.5, 45, 12]},
+      "properties": {"type": "earthquake", "time": 1767268800000, "updated": 1767269100000, "mag": 4.2,
+        "title": "Fixture west event", "place": "West of the date line", "status": "reviewed", "magType": "mb",
+        "url": "https://earthquake.usgs.gov/earthquakes/eventpage/fixture-west"}
+    },
+    {
+      "type": "Feature", "id": "fixture-east",
+      "geometry": {"type": "Point", "coordinates": [-179.7, 46, 33]},
+      "properties": {"type": "earthquake", "time": 1767272400000, "updated": 1767272700000, "mag": 2.4,
+        "title": "Fixture east event", "place": "East of the date line"}
+    },
+    {
+      "type": "Feature", "id": "fixture-center",
+      "geometry": {"type": "Point", "coordinates": [0, 10]},
+      "properties": {"type": "earthquake", "time": 1767276000000, "mag": null,
+        "title": "Fixture 100% catalog entry", "url": "https://example.invalid/not-a-usgs-event"}
+    }
+  ]
+}

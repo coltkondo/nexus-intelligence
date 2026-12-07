@@ -19,4 +19,18 @@ NEXUS Intelligence gives a self-hosting operator one console for inspecting geog
 
 ## Scope
 
-The foundation uses a bundled basemap, health endpoints, and a scheduler heartbeat. External connectors, live observations, user accounts, alerts, playback, and deployment to the HP ENVY belong to later work. See the [roadmap](ROADMAP.md).
+The foundation uses a bundled basemap, health endpoints, and a scheduler heartbeat. See the [roadmap](ROADMAP.md).
+
+## Geospatial workspace phase
+
+- Provide an Overview operations console with a resizable map, collapsible desktop panels, mobile bottom sheets, and fullscreen and wallboard views.
+- Load the configurable OpenFreeMap Dark basemap with source attribution. Keep the interactive map usable via bundled Natural Earth geography when the external map service fails.
+- Support local geographic search, six camera presets, layer visibility, map and stream selection, and a keyboard command palette. Persist display settings in the browser.
+- Route to each future module page. Clearly label synthetic data in opt-in demo mode and keep it out of the default event stream.
+- Keep the Phase 1 API, database, and worker contracts operational.
+
+## ATLAS earthquake intelligence
+
+- Display genuine recent USGS earthquake observations in ATLAS and Overview, with time, magnitude, depth, and text filters. Provide map clustering, event inspection, original source links, and archive statistics.
+- Collect and normalize source snapshots in the worker. Retain events as the upstream rolling window advances, and preserve history across restarts. Show the last successful synchronization and stale-data warnings.
+- Label statistics by the selected occurrence window and the records captured by this installation. Keep exercise data in opt-in demo mode. User accounts, alerts, playback, and deployment remain separate work.

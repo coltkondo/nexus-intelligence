@@ -48,6 +48,7 @@ jobs:
     env:
       COMPOSE_PROJECT_NAME: nexus-ci
       COMPOSE_ENV_FILES: .env.ci
+      NEXUS_USGS_ENABLED: 'false'
       COMPOSE_FILE: ${{ matrix.stack == 'development' && 'compose.yaml:compose.dev.yaml' || 'compose.yaml' }}
       NEXUS_E2E_URL: ${{ matrix.stack == 'development' && 'http://127.0.0.1:5173' || 'http://127.0.0.1:8090' }}
     steps:
@@ -73,6 +74,8 @@ jobs:
         run: |
           docker compose run --rm --no-deps migrate alembic check
           docker compose exec -T worker python - < scripts/check_database.py
+          docker compose exec -T worker sh -c 'umask 077; cat > /tmp/nexus-usgs-fixture.json' < backend/tests/fixtures/usgs.json
+          docker compose exec -T worker python - < scripts/check_earthquakes.py
       - name: Browser smoke tests
         working-directory: frontend
         run: |

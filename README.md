@@ -1,6 +1,6 @@
 # NEXUS Intelligence
 
-NEXUS Intelligence is a self-hosted geospatial situational awareness console. Phase 1 provides a local world map, live API and database status, and the infrastructure for future ingestion modules.
+NEXUS Intelligence is a self-hosted geospatial situational awareness console. Overview and ATLAS show recent USGS earthquake observations over an interactive basemap. The worker collects data independently of the browser and the local database retains earlier observations.
 
 ## Develop on Windows
 
@@ -27,6 +27,17 @@ Invoke-RestMethod http://127.0.0.1:5173/api/ready
 
 Open `http://127.0.0.1:5173`. Frontend source files and the FastAPI app reload from the checkout. Rebuild after changing package manifests, Vite configuration, migrations, or worker code. Use `docker @dev down` to stop the stack while keeping the database volume.
 
+## Use the workspace
+
+- Use **Find a place** for local presets and reference cities. Press **Ctrl+K** or **Command+K** to search for a place or module from the keyboard.
+- Select a map feature to open the inspector. Use the Layers controls to switch basemaps or change overlay visibility. On narrow displays, use the bottom navigation for layers, filters, events, and details.
+- Use **Fullscreen map** for a distraction-free map. Wallboard mode keeps the time and status bar visible around a larger map.
+- Open **Atlas** for earthquake statistics, or inspect USGS markers and events in **Overview**. Use **Filters** to set the observation period, magnitude, depth, or a text search. Demo mode explicitly switches the workspace to synthetic exercises.
+
+The worker polls USGS on startup when due and every five minutes by default. To collect on demand from a local stack started with `compose.dev.yaml`, run `docker @dev exec -T worker python -m app.worker --collect-now usgs`. The browser shows the last successful synchronization and flags stale observations. [ATLAS API](docs/ATLAS_API.md) · [USGS source policy](docs/DATA_SOURCES.md)
+
+The browser uses OpenFreeMap Dark by default and falls back to bundled Natural Earth geography if the service fails. Set `openFreeMapStyle` in `frontend/public/map-config.json` or select **Local geography** in the workspace. The [deployment runbook](docs/DEPLOYMENT.md) describes production configuration.
+
 ## Run the checks
 
 Install Node.js 24.22.3 with npm 11.19.1 and uv 0.13.13. Run these commands from the repository root with the development stack running. The production verification uses the same browser suite with `NEXUS_E2E_URL=http://127.0.0.1:8090`.
@@ -48,6 +59,19 @@ npm.cmd run build
 npx.cmd playwright install chromium
 npm.cmd run test:e2e
 Pop-Location
+```
+
+For the real database and API fixture regression, start a separate Compose project with `NEXUS_USGS_ENABLED=false`. The fixture runner requires that setting and is intended for a disposable database.
+
+```powershell
+$env:NEXUS_USGS_ENABLED = 'false'
+$fixture = @('compose', '-p', 'nexus-usgs-fixture', '-f', 'compose.yaml')
+docker @fixture up -d --build --wait api worker
+Get-Content -Raw backend/tests/fixtures/usgs.json | docker @fixture exec -T worker sh -c 'umask 077; cat > /tmp/nexus-usgs-fixture.json'
+Get-Content -Raw scripts/check_earthquakes.py | docker @fixture exec -T worker python -
+docker @fixture run --rm --no-deps migrate alembic check
+docker @fixture down
+Remove-Item Env:NEXUS_USGS_ENABLED
 ```
 
 ## Repository guide

@@ -11,6 +11,8 @@ x-backend: &backend
 
 x-runtime-env: &runtime-env
   NEXUS_DB_PASSWORD: ${NEXUS_DB_APP_PASSWORD:?Set a generated NEXUS_DB_APP_PASSWORD}
+  NEXUS_USGS_INTERVAL_SECONDS: ${NEXUS_USGS_INTERVAL_SECONDS:-300}
+  NEXUS_USGS_ENABLED: ${NEXUS_USGS_ENABLED:-true}
 
 x-logging: &logging
   driver: json-file
@@ -86,7 +88,10 @@ services:
     environment:
       <<: *runtime-env
       NEXUS_WORKER_INTERVAL_SECONDS: ${NEXUS_WORKER_INTERVAL_SECONDS:-60}
-    networks: [data]
+      NEXUS_COLLECTOR_TIMEOUT_SECONDS: ${NEXUS_COLLECTOR_TIMEOUT_SECONDS:-8}
+      NEXUS_COLLECTOR_MAX_ATTEMPTS: ${NEXUS_COLLECTOR_MAX_ATTEMPTS:-3}
+    networks: [data, collector_egress]
+    stop_grace_period: 45s
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -126,6 +131,7 @@ services:
 
 networks:
   edge:
+  collector_egress:
   api:
     internal: true
   data:

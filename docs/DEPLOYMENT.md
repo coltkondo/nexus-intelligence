@@ -38,7 +38,13 @@ docker compose --env-file .env.production -f compose.yaml exec -T worker python 
 
 Expect `migrate` to finish with exit code 0. It is a one-shot job. Confirm that `docker compose port web 8080` reports `127.0.0.1:8090` when called with the same environment and Compose file flags.
 
+## Configure the basemap
+
+The public browser configuration is `frontend/public/map-config.json`. Set `openFreeMapStyle` to an HTTPS style path on `tiles.openfreemap.org` or a same-origin `/data/*.json` OpenFreeMap style. A custom style should use root-relative or absolute asset URLs that stay on one of those origins. Rebuild the web image after editing the file in the checkout. To configure a running installation across image upgrades, mount the replacement JSON read-only at `/usr/share/nginx/html/map-config.json` in the web container and recreate that container. The browser can also select **Local geography** in its display settings. Keep the configuration free of credentials.
+
 ## Maintain and recover
+
+The ATLAS worker needs outbound HTTPS to `earthquake.usgs.gov`. `NEXUS_USGS_ENABLED` defaults to `true`. The poll interval defaults to `300` seconds and accepts `60` through `86400` via `NEXUS_USGS_INTERVAL_SECONDS`. The request deadline defaults to `8` seconds via `NEXUS_COLLECTOR_TIMEOUT_SECONDS`, and `NEXUS_COLLECTOR_MAX_ATTEMPTS` defaults to `3`. Set `NEXUS_USGS_ENABLED=false` to pause scheduled polls while preserving historical reads. Recreate the API and worker after changing polling settings. The manual CLI is enabled by the development override.
 
 - For an upgrade, back up the database and record the running revision. Update the checkout, then run the same build and startup commands. New runtime containers require a matching migration revision.
 - For a database backup, stream the archive to a protected directory with `docker compose --env-file .env.production -f compose.yaml exec -T db pg_dump -U nexus_admin -d nexus -Fc > nexus.pgdump`. Keep the environment secrets in your existing secrets store. Rehearse restoration in a separate local Compose project before using a backup for recovery.
