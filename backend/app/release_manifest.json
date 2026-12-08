@@ -16,6 +16,35 @@
     "Airport Intelligence",
     "STORM"
   ],
+  "verification": [
+    {
+      "name": "atlas",
+      "label": "ATLAS",
+      "kind": "source_state",
+      "path": "/api/earthquakes/source"
+    },
+    {
+      "name": "skyline",
+      "label": "SKYLINE",
+      "kind": "source_state",
+      "path": "/api/skyline/source",
+      "require_enabled": true
+    },
+    {
+      "name": "airports",
+      "label": "airport reference",
+      "kind": "collection_present",
+      "path": "/api/skyline/airports",
+      "field": "items"
+    },
+    {
+      "name": "storm",
+      "label": "STORM",
+      "kind": "provider_states",
+      "path": "/api/storm/providers",
+      "field": "providers"
+    }
+  ],
   "required_env": [
     "NEXUS_DB_ADMIN_PASSWORD",
     "NEXUS_DB_MIGRATOR_PASSWORD",

@@ -7,6 +7,7 @@ import {
   Eye,
   Gauge,
   MapPin,
+  RefreshCw,
   Search,
   Thermometer,
   TriangleAlert,
@@ -463,6 +464,9 @@ export default function StormInspector({
   intel,
   loading,
   error,
+  stale = false,
+  retrying = false,
+  onRetry,
   onChoosePlace,
   onSelectStation,
   onOpenAnalysis,
@@ -472,6 +476,9 @@ export default function StormInspector({
   intel: StormIntel | null;
   loading: boolean;
   error: string | null;
+  stale?: boolean;
+  retrying?: boolean;
+  onRetry?: () => void;
   onChoosePlace: (item: StormGeocodeItem) => void;
   onSelectStation: (station: StormStation) => void;
   onOpenAnalysis: (tab: StormAnalysisTab) => void;
@@ -492,7 +499,7 @@ export default function StormInspector({
 
   const frame = frames[index];
   const median = medianIntervalSeconds(frames);
-  const stale = frame
+  const frameStale = frame
     ? frameAgeSeconds(frame) > staleAfterSeconds(median)
     : false;
   const inside =
@@ -557,13 +564,30 @@ export default function StormInspector({
       </form>
 
       {loading && <p className="storm-note">Loading location intelligence…</p>}
-      {error && !loading && (
-        <p className="storm-note storm-warning-note" role="alert">
-          {error}
-        </p>
+      {error && (
+        <div className="storm-note storm-warning-note" role="alert">
+          <p>{error}</p>
+          {stale && (
+            <p>
+              Showing the last successful snapshot for this selection. Its
+              timestamp below still reflects the stored observation or model
+              valid time.
+            </p>
+          )}
+          {onRetry && (
+            <button
+              type="button"
+              className="storm-link-button"
+              onClick={onRetry}
+              disabled={retrying}
+            >
+              {retrying ? "Retrying…" : "Retry weather data"}
+            </button>
+          )}
+        </div>
       )}
 
-      {!loading && !error && intel && (
+      {intel && (
         <>
           <section>
             <h2 className="sheet-heading">Location intelligence</h2>
@@ -596,6 +620,18 @@ export default function StormInspector({
               >
                 <MapPin size={13} aria-hidden="true" /> Save location
               </button>
+              {onRetry && (
+                <button
+                  type="button"
+                  className="storm-link-button"
+                  aria-label="Refresh location intelligence"
+                  onClick={onRetry}
+                  disabled={retrying}
+                >
+                  <RefreshCw size={13} aria-hidden="true" />
+                  {retrying ? "Refreshing…" : "Refresh data"}
+                </button>
+              )}
             </div>
             {intel.place.kind === "location" && intel.place.slug && (
               <p className="storm-note">
@@ -656,9 +692,9 @@ export default function StormInspector({
               </div>
               <div>
                 <dt>Selected frame</dt>
-                <dd className={stale ? "warning" : ""}>
+                <dd className={frameStale ? "warning" : ""}>
                   {frame
-                    ? `${formatUtc(frame.frame_time)} · ${formatAge(frameAgeSeconds(frame))}${stale ? " · stale" : ""}`
+                    ? `${formatUtc(frame.frame_time)} · ${formatAge(frameAgeSeconds(frame))}${frameStale ? " · stale" : ""}`
                     : "Unavailable"}
                 </dd>
               </div>

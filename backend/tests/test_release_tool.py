@@ -1,8 +1,10 @@
 import hashlib
 import importlib.util
 import json
+import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -46,6 +48,7 @@ def make_config(tmp_path: Path, **overrides):
 class FakeRuntime:
     def __init__(self):
         self.commit = COMMIT
+        self.tags = {"release-test": COMMIT}
         self.dirty = ""
         self.ready = "ready"
         self.storm_state = "ok"
@@ -55,6 +58,7 @@ class FakeRuntime:
             {"provider": "open_meteo", "state": "fresh"},
         ]
         self.fail_migration = False
+        self.fail_restore = False
         self.worker_code = 0
         self.logs = ""
         self.worker_output = "worker ok\n"
@@ -68,6 +72,13 @@ class FakeRuntime:
     def __call__(self, command, **kwargs):
         self.commands.append(command)
         joined = " ".join(command)
+        if command[:3] == ["git", "rev-parse", "--verify"]:
+            match = re.fullmatch(r"refs/tags/(.+)\^\{commit\}", command[-1])
+            tag = match.group(1) if match else None
+            commit = self.tags.get(tag) if tag else None
+            if not commit:
+                return self.result(command, 128, "", "fatal: needed a single revision")
+            return self.result(command, stdout=commit + "\n")
         if command[:2] == ["git", "rev-parse"]:
             return self.result(command, stdout=self.commit + "\n")
         if command[:2] == ["git", "status"]:
@@ -81,6 +92,8 @@ class FakeRuntime:
         if " volume inspect " in f" {joined} ":
             return self.result(command)
         if " image inspect " in f" {joined} ":
+            if "Labels" in joined:
+                return self.result(command, stdout=self.commit + "\n")
             return self.result(command, stdout="sha256:image\n")
         if command[:2] == ["docker", "tag"]:
             return self.result(command)
@@ -93,9 +106,12 @@ class FakeRuntime:
                         "",
                         "NEXUS_DB_MIGRATOR_PASSWORD=top-secret-value",
                     )
+                self.migration = MIGRATION
                 return self.result(command)
             if "alembic current" in joined:
                 return self.result(command, stdout=f"{self.migration} (head)\n")
+            if "downgrade" in joined:
+                self.migration = command[-1]
             return self.result(command)
         if " compose " in f" {joined} " and "exec -T db sh -c" in joined:
             return self.result(command, stdout="1\n")
@@ -105,6 +121,8 @@ class FakeRuntime:
                 handle.write(b"PGDMP-test-archive")
             return self.result(command)
         if " compose " in f" {joined} " and "exec -T db pg_restore -l" in joined:
+            if self.fail_restore:
+                return self.result(command, 1, "", "invalid archive")
             return self.result(command)
         if " compose " in f" {joined} " and "exec -T worker" in joined:
             return self.result(
@@ -170,6 +188,7 @@ def make_tool(tmp_path: Path, **config_overrides):
     config = make_config(tmp_path, **config_overrides)
     runtime = FakeRuntime()
     config.env_file.touch()
+    config.compose_file.write_text("name: nexus-intelligence\n", encoding="utf-8")
     return release_tool.Tool(config, runtime), runtime
 
 
@@ -214,6 +233,103 @@ def test_preflight_rejects_an_unknown_upgrade_origin(tmp_path):
     runtime.migration = "9999_unknown"
     with pytest.raises(release_tool.ToolError, match="allowed upgrade origin"):
         release_tool.preflight(tool)
+
+
+def test_preflight_accepts_the_reviewed_release_tag(tmp_path):
+    tool, _ = make_tool(tmp_path)
+    release_tool.preflight(tool, expect_tag="release-test")
+
+
+def test_preflight_rejects_a_release_tag_at_another_commit(tmp_path):
+    tool, runtime = make_tool(tmp_path)
+    runtime.tags["release-test"] = "b" * 40
+    with pytest.raises(release_tool.ToolError, match="points at"):
+        release_tool.preflight(tool, expect_tag="release-test")
+
+
+def test_preflight_rejects_a_missing_release_tag(tmp_path):
+    tool, runtime = make_tool(tmp_path)
+    runtime.tags = {}
+    with pytest.raises(release_tool.ToolError, match="does not exist"):
+        release_tool.preflight(tool, expect_tag="release-test")
+
+
+def test_preflight_rejects_an_unexpected_commit(tmp_path):
+    tool, _ = make_tool(tmp_path)
+    with pytest.raises(release_tool.ToolError, match="does not match --expect-commit"):
+        release_tool.preflight(tool, expect_commit="b" * 40)
+
+
+def test_manifest_requires_a_known_verification_kind(tmp_path):
+    payload = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    payload["verification"][0]["kind"] = "unknown-check"
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+    tool, _ = make_tool(tmp_path, manifest_path=manifest)
+    with pytest.raises(release_tool.ToolError, match="unsupported kind"):
+        release_tool.preflight(tool)
+
+
+def test_verify_runs_only_the_modules_declared_in_the_manifest(tmp_path):
+    payload = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    payload["verification"] = [
+        entry for entry in payload["verification"] if entry["name"] == "atlas"
+    ]
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+    tool, runtime = make_tool(tmp_path, manifest_path=manifest)
+    result = release_tool.verify(tool, wait_seconds=0)
+    joined = [" ".join(command) for command in runtime.commands]
+    assert "atlas" in result["checks"] and "skyline" not in result["checks"]
+    assert not any("/api/skyline/source" in command for command in joined)
+    assert not any("/api/storm/providers" in command for command in joined)
+
+
+def test_release_sequence_initial_subsequent_repeat_failure_recovery(tmp_path):
+    tool, runtime = make_tool(tmp_path)
+    first = release_tool.deploy(tool, yes=True, wait_seconds=0)
+    assert first["status"] == "verified"
+    assert first["commit"] == COMMIT
+
+    time.sleep(1.05)
+    subsequent_commit = "b" * 40
+    runtime.commit = subsequent_commit
+    runtime.tags["release-test"] = subsequent_commit
+    second = release_tool.deploy(
+        tool, yes=True, wait_seconds=0, expect_tag="release-test"
+    )
+    assert second["commit"] == subsequent_commit
+    assert second["release_tag"] == "release-test"
+
+    time.sleep(1.05)
+    repeated = release_tool.deploy(tool, yes=True, wait_seconds=0)
+    assert repeated["commit"] == subsequent_commit
+    last_good = json.loads(
+        (tool.config.backup_dir / "last-good.json").read_text(encoding="utf-8")
+    )
+    assert last_good["commit"] == subsequent_commit
+
+    time.sleep(1.05)
+    runtime.worker_code = 1
+    with pytest.raises(release_tool.ToolError):
+        release_tool.deploy(tool, yes=True, wait_seconds=0)
+    assert release_tool._latest_metadata(tool) == last_good
+    failed = [
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in tool.config.backup_dir.glob("deploy-*.json")
+    ]
+    assert any(record["status"] == "failed" for record in failed)
+
+    runtime.worker_code = 0
+    release_tool.rollback(
+        tool,
+        yes=True,
+        downgrade_to=None,
+        backup=None,
+        confirm_destructive=False,
+        wait_seconds=0,
+    )
+    assert any(":prior-release" in " ".join(c) for c in runtime.commands)
 
 
 def test_deploy_requires_explicit_confirmation(tmp_path):
@@ -261,11 +377,22 @@ def test_verify_rejects_an_unhealthy_worker(tmp_path):
         release_tool.verify(tool, wait_seconds=0)
 
 
-def test_verify_rejects_failing_storm_provider(tmp_path):
+def test_verify_reports_failing_storm_provider_as_degraded_live_data(tmp_path):
     tool, runtime = make_tool(tmp_path)
     runtime.storm_providers = [{"provider": "nws", "state": "failing"}]
-    with pytest.raises(release_tool.ToolError, match="STORM providers failing"):
-        release_tool.verify(tool, wait_seconds=0)
+    result = release_tool.verify(tool, wait_seconds=0)
+    assert result["checks"]["deployment"]["status"] == "verified"
+    assert result["checks"]["live_data"]["status"] == "degraded"
+    assert any("STORM providers failing" in warning for warning in result["warnings"])
+
+
+def test_verify_treats_first_collection_as_pending_not_failure(tmp_path):
+    tool, runtime = make_tool(tmp_path)
+    runtime.storm_providers = [{"provider": "nws", "state": "never"}]
+    result = release_tool.verify(tool, wait_seconds=0)
+    assert result["checks"]["deployment"]["status"] == "verified"
+    assert result["checks"]["live_data"]["status"] == "pending"
+    assert any("awaiting first collection" in warning for warning in result["warnings"])
 
 
 def test_application_rollback_uses_recorded_images_and_health_checks(tmp_path):
@@ -273,7 +400,15 @@ def test_application_rollback_uses_recorded_images_and_health_checks(tmp_path):
     tool.config.backup_dir.mkdir(parents=True)
     (tool.config.backup_dir / "deploy-test.json").write_text(
         json.dumps(
-            {"previous_images": {"backend": "sha256:old-b", "web": "sha256:old-w"}}
+            {
+                "status": "verified",
+                "commit": COMMIT,
+                "from_migration": MIGRATION,
+                "target_migration": MIGRATION,
+                "compose_sha256": release_tool._sha256(tool.config.compose_file),
+                "images": {"backend": "sha256:old-b", "web": "sha256:old-w"},
+                "previous_images": {"backend": "sha256:old-b", "web": "sha256:old-w"},
+            }
         ),
         encoding="utf-8",
     )
@@ -296,10 +431,19 @@ def test_schema_rollback_requires_a_verified_backup_and_images(tmp_path):
     tool.config.backup_dir.mkdir(parents=True)
     (tool.config.backup_dir / "deploy-test.json").write_text(
         json.dumps(
-            {"previous_images": {"backend": "sha256:old-b", "web": "sha256:old-w"}}
+            {
+                "status": "verified",
+                "commit": COMMIT,
+                "from_migration": "0007_storm_saved_locations",
+                "target_migration": "0007_storm_saved_locations",
+                "compose_sha256": release_tool._sha256(tool.config.compose_file),
+                "images": {"backend": "sha256:old-b", "web": "sha256:old-w"},
+                "previous_images": {"backend": "sha256:old-b", "web": "sha256:old-w"},
+            }
         ),
         encoding="utf-8",
     )
+    runtime.migration = "0007_storm_saved_locations"
     archive = tmp_path / "before.pgdump"
     archive.write_bytes(b"verified-test-archive")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -332,6 +476,40 @@ def test_rollback_requires_a_backup_for_schema_downgrade(tmp_path):
         )
 
 
+def test_rollback_rejects_a_backup_checksum_mismatch_before_stopping_services(tmp_path):
+    tool, runtime = make_tool(tmp_path)
+    tool.config.backup_dir.mkdir(parents=True)
+    (tool.config.backup_dir / "last-good.json").write_text(
+        json.dumps(
+            {
+                "status": "verified",
+                "commit": COMMIT,
+                "target_migration": "0007_storm_saved_locations",
+                "compose_sha256": release_tool._sha256(tool.config.compose_file),
+                "images": {"backend": "sha256:old-b", "web": "sha256:old-w"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    archive = tmp_path / "before.pgdump"
+    archive.write_bytes(b"verified-test-archive")
+    archive.with_name(archive.name + ".sha256").write_text(
+        f"{'0' * 64}  {archive.name}\n", encoding="ascii"
+    )
+    with pytest.raises(release_tool.ToolError, match="checksum does not match"):
+        release_tool.rollback(
+            tool,
+            yes=True,
+            downgrade_to="0007_storm_saved_locations",
+            backup=archive,
+            confirm_destructive=True,
+            wait_seconds=0,
+        )
+    assert not any(
+        " stop api worker" in " ".join(command) for command in runtime.commands
+    )
+
+
 def test_rollback_rejects_a_missing_backup_archive(tmp_path):
     tool, _ = make_tool(tmp_path)
     with pytest.raises(release_tool.ToolError, match="backup archive is missing"):
@@ -361,6 +539,222 @@ def test_diagnostics_sanitizes_secrets_and_writes_both_reports(tmp_path):
     )
     assert "very-secret" not in text_path.read_text(encoding="utf-8")
     assert "very-secret" not in json_path.read_text(encoding="utf-8")
+
+
+def test_lock_prevents_concurrent_deploy_processes(tmp_path):
+    tool, _ = make_tool(tmp_path, lock_timeout_seconds=0)
+    with release_tool.deployment_lock(tool):
+        with pytest.raises(release_tool.ToolError, match="another deployment"):
+            with release_tool.deployment_lock(tool):
+                pass
+    assert not (tool.config.backup_dir / release_tool.DEPLOY_LOCK_NAME).exists()
+
+
+def test_failed_backup_validation_leaves_no_valid_looking_archive(tmp_path):
+    tool, runtime = make_tool(tmp_path)
+    runtime.fail_restore = True
+    with pytest.raises(release_tool.ToolError, match="command failed"):
+        release_tool.create_backup(tool)
+    assert not list(tool.config.backup_dir.glob("*.pgdump"))
+    assert not list(tool.config.backup_dir.glob("*.sha256"))
+    assert not list(tool.config.backup_dir.glob("backup-*.json"))
+
+
+def test_retention_is_dry_run_until_apply(tmp_path):
+    tool, _ = make_tool(tmp_path)
+    tool.config.backup_dir.mkdir(parents=True)
+    for index in range(4):
+        name = f"nexus-{index}.pgdump"
+        dump = tool.config.backup_dir / name
+        dump.write_bytes(b"dump")
+        (tool.config.backup_dir / f"{name}.sha256").write_text("checksum\n")
+        (tool.config.backup_dir / f"backup-{index}.json").write_text(
+            json.dumps({"dump": name}), encoding="utf-8"
+        )
+    dry = release_tool.prune_backups(tool, keep=2, apply=False)
+    assert dry["dry_run"] is True
+    assert len(dry["planned"]) == 2
+    assert len(list(tool.config.backup_dir.glob("*.pgdump"))) == 4
+    applied = release_tool.prune_backups(tool, keep=2, apply=True)
+    assert len(applied["removed"]) == 2
+    assert len(list(tool.config.backup_dir.glob("*.pgdump"))) == 2
+
+
+def test_retention_refuses_fewer_than_two_backups(tmp_path):
+    tool, _ = make_tool(tmp_path)
+    with pytest.raises(release_tool.ToolError, match="at least two"):
+        release_tool.prune_backups(tool, keep=1)
+
+
+def test_retention_never_prunes_the_latest_or_last_good_backup(tmp_path):
+    tool, _ = make_tool(tmp_path)
+    tool.config.backup_dir.mkdir(parents=True)
+    for index in range(4):
+        name = f"nexus-{index}.pgdump"
+        (tool.config.backup_dir / name).write_bytes(b"dump")
+        (tool.config.backup_dir / f"{name}.sha256").write_text("checksum\n")
+        (tool.config.backup_dir / f"backup-{index}.json").write_text(
+            json.dumps({"dump": name}), encoding="utf-8"
+        )
+    (tool.config.backup_dir / "last-good.json").write_text(
+        json.dumps({"dump": "nexus-0.pgdump"}), encoding="utf-8"
+    )
+    with pytest.raises(release_tool.ToolError, match="last-good or latest"):
+        release_tool.prune_backups(tool, keep=2, apply=True)
+    assert (tool.config.backup_dir / "nexus-0.pgdump").is_file()
+
+
+def test_failed_deploy_does_not_replace_the_last_known_good_release(tmp_path):
+    tool, runtime = make_tool(tmp_path)
+    tool.config.backup_dir.mkdir(parents=True)
+    last_good = {
+        "status": "verified",
+        "commit": "b" * 40,
+        "from_migration": MIGRATION,
+        "target_migration": MIGRATION,
+        "images": {"backend": "sha256:good-b", "web": "sha256:good-w"},
+    }
+    (tool.config.backup_dir / "last-good.json").write_text(
+        json.dumps(last_good), encoding="utf-8"
+    )
+    runtime.fail_migration = True
+    with pytest.raises(release_tool.ToolError):
+        release_tool.deploy(tool, yes=True, wait_seconds=0)
+    assert release_tool._latest_metadata(tool) == last_good
+    failed = [
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in tool.config.backup_dir.glob("deploy-*.json")
+    ]
+    assert failed and failed[-1]["status"] == "failed"
+
+
+def test_rollback_refuses_schema_mismatch_before_stopping_services(tmp_path):
+    tool, runtime = make_tool(tmp_path)
+    tool.config.backup_dir.mkdir(parents=True)
+    (tool.config.backup_dir / "last-good.json").write_text(
+        json.dumps(
+            {
+                "status": "verified",
+                "commit": COMMIT,
+                "from_migration": "0007_storm_saved_locations",
+                "target_migration": MIGRATION,
+                "compose_sha256": release_tool._sha256(tool.config.compose_file),
+                "images": {"backend": "sha256:old-b", "web": "sha256:old-w"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    runtime.migration = "0009_newer_schema"
+    with pytest.raises(release_tool.ToolError, match="not compatible"):
+        release_tool.rollback(
+            tool,
+            yes=True,
+            downgrade_to=None,
+            backup=None,
+            confirm_destructive=False,
+            wait_seconds=0,
+        )
+    assert not any(
+        " stop api worker" in " ".join(command) for command in runtime.commands
+    )
+
+
+def test_rollback_requires_explicit_authorization_for_a_changed_compose_file(tmp_path):
+    tool, runtime = make_tool(tmp_path)
+    tool.config.backup_dir.mkdir(parents=True)
+    (tool.config.backup_dir / "last-good.json").write_text(
+        json.dumps(
+            {
+                "status": "verified",
+                "commit": COMMIT,
+                "from_migration": MIGRATION,
+                "target_migration": MIGRATION,
+                "compose_sha256": "0" * 64,
+                "images": {"backend": "sha256:old-b", "web": "sha256:old-w"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(release_tool.ToolError, match="--allow-compose-change"):
+        release_tool.rollback(
+            tool,
+            yes=True,
+            downgrade_to=None,
+            backup=None,
+            confirm_destructive=False,
+            wait_seconds=0,
+        )
+    release_tool.rollback(
+        tool,
+        yes=True,
+        downgrade_to=None,
+        backup=None,
+        confirm_destructive=False,
+        allow_compose_change=True,
+        wait_seconds=0,
+    )
+
+
+def test_rollback_fails_closed_without_a_compose_compatibility_hash(tmp_path):
+    tool, _ = make_tool(tmp_path)
+    tool.config.backup_dir.mkdir(parents=True)
+    (tool.config.backup_dir / "last-good.json").write_text(
+        json.dumps(
+            {
+                "status": "verified",
+                "commit": COMMIT,
+                "target_migration": MIGRATION,
+                "images": {"backend": "sha256:old-b", "web": "sha256:old-w"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(release_tool.ToolError, match="compose compatibility hash"):
+        release_tool.rollback(
+            tool,
+            yes=True,
+            downgrade_to=None,
+            backup=None,
+            confirm_destructive=False,
+            wait_seconds=0,
+        )
+
+
+def test_rollback_stops_services_and_never_starts_migrate_service(tmp_path):
+    tool, runtime = make_tool(tmp_path)
+    tool.config.backup_dir.mkdir(parents=True)
+    (tool.config.backup_dir / "last-good.json").write_text(
+        json.dumps(
+            {
+                "status": "verified",
+                "commit": COMMIT,
+                "from_migration": MIGRATION,
+                "target_migration": MIGRATION,
+                "compose_sha256": release_tool._sha256(tool.config.compose_file),
+                "images": {"backend": "sha256:old-b", "web": "sha256:old-w"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    release_tool.rollback(
+        tool,
+        yes=True,
+        downgrade_to=None,
+        backup=None,
+        confirm_destructive=False,
+        wait_seconds=0,
+    )
+    joined = [" ".join(command) for command in runtime.commands]
+    stop_index = next(
+        index for index, command in enumerate(joined) if " stop api worker" in command
+    )
+    tag_index = next(
+        index for index, command in enumerate(joined) if " tag " in command
+    )
+    assert stop_index < tag_index
+    up = next(command for command in joined if " up -d" in command)
+    assert "--no-deps" in up and "api worker web" in up
+    assert "migrate" not in up
 
 
 def test_sanitize_redacts_environment_url_and_bearer_values():

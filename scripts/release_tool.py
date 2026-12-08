@@ -22,7 +22,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,6 +36,10 @@ PRIOR_TAG = "prior-release"
 DEFAULT_BACKUP_DIR = Path("/var/backups/nexus-intelligence")
 DEFAULT_MIN_FREE_MIB = 15360
 HTTP_TIMEOUT_SECONDS = 15
+DEFAULT_RETENTION = 14
+VERIFICATION_KINDS = ("collection_present", "provider_states", "source_state")
+DEPLOY_LOCK_NAME = ".deployment.lock"
+STALE_LOCK_SECONDS = 6 * 60 * 60
 
 REDACTIONS = (
     (
@@ -78,8 +83,12 @@ def _json_bytes(payload: Any) -> bytes:
 
 
 def _write_private(path: Path, payload: Any) -> None:
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_bytes(_json_bytes(payload))
+    _write_private_bytes(path, _json_bytes(payload))
+
+
+def _write_private_bytes(path: Path, payload: bytes) -> None:
+    temporary = path.with_name(path.name + f".{os.getpid()}.tmp")
+    temporary.write_bytes(payload)
     temporary.chmod(0o600)
     temporary.replace(path)
 
@@ -107,6 +116,8 @@ class Config:
     python: str
     check_env_script: Path
     manifest_path: Path
+    retention: int = DEFAULT_RETENTION
+    lock_timeout_seconds: int = 30
 
     @classmethod
     def from_env(cls) -> Config:
@@ -139,6 +150,10 @@ class Config:
             ),
             manifest_path=path_value(
                 "NEXUS_RELEASE_MANIFEST", "backend/app/release_manifest.json"
+            ),
+            retention=int(os.environ.get("NEXUS_BACKUP_RETENTION", DEFAULT_RETENTION)),
+            lock_timeout_seconds=int(
+                os.environ.get("NEXUS_DEPLOY_LOCK_TIMEOUT_SECONDS", "30")
             ),
         )
 
@@ -220,9 +235,9 @@ class Tool:
         return str(self.run(args, **kwargs).stdout or "").strip()
 
     def git_commit(self) -> str:
-        value = self.output(self.git("rev-parse", "HEAD")).strip()
-        if not re.fullmatch(r"[0-9a-f]{7,40}", value):
-            raise ToolError("cannot determine the repository commit")
+        value = self.output(self.git("rev-parse", "HEAD")).strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{40}", value):
+            raise ToolError("cannot determine the full repository commit")
         return value
 
     def image_id(self, image: str) -> str | None:
@@ -232,6 +247,20 @@ class Tool:
         )
         value = str(result.stdout or "").strip()
         return value or None
+
+    def image_revision(self, image: str) -> str | None:
+        result = self.run(
+            self.docker(
+                "image",
+                "inspect",
+                image,
+                "--format",
+                '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
+            ),
+            allow_failure=True,
+        )
+        value = str(result.stdout or "").strip().lower()
+        return value if re.fullmatch(r"[0-9a-f]{40}", value) else None
 
     def free_mib(self) -> int:
         return shutil.disk_usage(self.config.root).free // (1024 * 1024)
@@ -249,15 +278,74 @@ class Tool:
             raise ToolError("release manifest has invalid required_env")
         if "upgrade_from" in payload and not isinstance(payload["upgrade_from"], list):
             raise ToolError("release manifest has invalid upgrade_from")
+        verification = payload.get("verification")
+        if not isinstance(verification, list) or not verification:
+            raise ToolError("release manifest has no module verification registry")
+        names: set[str] = set()
+        for entry in verification:
+            if not isinstance(entry, dict):
+                raise ToolError("release manifest verification entry is not an object")
+            name = entry.get("name")
+            if not isinstance(name, str) or not re.fullmatch(
+                r"[a-z][a-z0-9_]{0,31}", name
+            ):
+                raise ToolError(
+                    "release manifest verification entry has an invalid name"
+                )
+            if name in names:
+                raise ToolError(f"release manifest verification repeats {name}")
+            names.add(name)
+            if entry.get("kind") not in VERIFICATION_KINDS:
+                raise ToolError(f"verification {name} has an unsupported kind")
+            path = entry.get("path")
+            if not isinstance(path, str) or not path.startswith("/api/"):
+                raise ToolError(f"verification {name} has an invalid API path")
+            label = entry.get("label", name)
+            if not isinstance(label, str) or not label.strip():
+                raise ToolError(f"verification {name} has an invalid label")
         return payload
 
     def check_clean_tree(self) -> None:
-        dirty = self.output(self.git("status", "--porcelain", "--untracked-files=no"))
+        # Untracked files can change a Docker build even when every tracked file
+        # is committed. Include them so the reviewed commit is the built commit.
+        dirty = self.output(self.git("status", "--porcelain", "--untracked-files=all"))
         if dirty:
             raise ToolError(
-                "working tree has tracked changes; commit or revert them before "
-                "deploying"
+                "working tree has tracked or untracked changes; commit or remove "
+                "them before deploying"
             )
+
+    def check_identity(
+        self, expect_commit: str | None = None, expect_tag: str | None = None
+    ) -> None:
+        """Require the deployed HEAD to be the reviewed revision."""
+        head = self.git_commit()
+        if expect_commit:
+            wanted = str(expect_commit).strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{7,40}", wanted):
+                raise ToolError("--expect-commit must be a hexadecimal commit")
+            if not head.startswith(wanted):
+                raise ToolError(
+                    f"HEAD {head[:12]} does not match --expect-commit {wanted[:12]}"
+                )
+        if expect_tag:
+            tag = str(expect_tag).strip()
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}", tag):
+                raise ToolError("--expect-tag is not a valid tag name")
+            resolved = (
+                self.output(
+                    self.git("rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"),
+                    allow_failure=True,
+                )
+                .strip()
+                .lower()
+            )
+            if not re.fullmatch(r"[0-9a-f]{40}", resolved):
+                raise ToolError(f"release tag {tag} does not exist in this checkout")
+            if resolved != head:
+                raise ToolError(
+                    f"release tag {tag} points at {resolved[:12]}, not HEAD {head[:12]}"
+                )
 
     def check_environment(self) -> None:
         if not self.config.env_file.is_file():
@@ -269,6 +357,7 @@ class Tool:
                 self.config.python,
                 self.config.check_env_script,
                 self.config.env_file,
+                "--require-activation",
             ],
             allow_failure=True,
         )
@@ -399,9 +488,18 @@ class Tool:
         )
 
 
-def preflight(tool: Tool) -> dict[str, Any]:
+def preflight(
+    tool: Tool,
+    *,
+    expect_commit: str | None = None,
+    expect_tag: str | None = None,
+) -> dict[str, Any]:
     checks = (
         ("release manifest", tool.check_manifest),
+        (
+            "release identity",
+            lambda: tool.check_identity(expect_commit, expect_tag),
+        ),
         ("clean checkout", tool.check_clean_tree),
         ("protected environment", tool.check_environment),
         ("docker daemon", tool.check_docker),
@@ -435,6 +533,48 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+@contextmanager
+def deployment_lock(tool: Tool) -> Iterator[None]:
+    """Reject concurrent deploy/rollback operations with an atomic lock.
+
+    The lock is a file created with O_EXCL, so it also works on the Windows
+    development host. A lock older than six hours is treated as abandoned; a
+    live process must otherwise remove it explicitly.
+    """
+    directory = tool.config.backup_dir
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory.chmod(0o700)
+    path = directory / DEPLOY_LOCK_NAME
+    deadline = time.monotonic() + max(tool.config.lock_timeout_seconds, 0)
+    while True:
+        try:
+            descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            try:
+                age = time.time() - path.stat().st_mtime
+            except OSError:
+                age = 0
+            if age > STALE_LOCK_SECONDS:
+                path.unlink(missing_ok=True)
+                continue
+            if time.monotonic() >= deadline:
+                raise ToolError(
+                    f"another deployment is active ({path.name}); remove it only "
+                    "after confirming no release process is running"
+                ) from None
+            time.sleep(0.25)
+            continue
+        try:
+            os.write(descriptor, f"{os.getpid()} {utc_now()}\n".encode("ascii"))
+        finally:
+            os.close(descriptor)
+        break
+    try:
+        yield
+    finally:
+        path.unlink(missing_ok=True)
+
+
 def create_backup(tool: Tool, *, label: str = "manual") -> dict[str, Any]:
     tool.check_environment()
     tool.check_disk()
@@ -444,10 +584,13 @@ def create_backup(tool: Tool, *, label: str = "manual") -> dict[str, Any]:
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     dump = backup_dir / f"nexus-{stamp}.pgdump"
     partial = backup_dir / f".nexus-{stamp}.partial"
-    if dump.exists():
+    checksum = dump.with_name(dump.name + ".sha256")
+    metadata_path = backup_dir / f"backup-{stamp}.json"
+    if dump.exists() or checksum.exists() or metadata_path.exists():
         raise ToolError(f"backup already exists: {dump.name}")
     try:
-        with partial.open("wb") as handle:
+        descriptor = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(descriptor, "wb") as handle:
             tool.run(
                 tool.compose(
                     "exec",
@@ -466,43 +609,121 @@ def create_backup(tool: Tool, *, label: str = "manual") -> dict[str, Any]:
             )
         if not partial.is_file() or partial.stat().st_size == 0:
             raise ToolError("pg_dump produced an empty archive")
+        # Validate while still hidden under the dot-prefixed partial name. A
+        # truncated archive must never become a valid-looking backup.
+        with partial.open("rb") as handle:
+            tool.run(
+                tool.compose("exec", "-T", "db", "pg_restore", "-l"),
+                input=handle,
+                text=False,
+                timeout=120,
+            )
+        digest = _sha256(partial)
+        partial.chmod(0o600)
         partial.replace(dump)
         dump.chmod(0o600)
-    finally:
-        if partial.exists():
-            partial.unlink(missing_ok=True)
-    digest = _sha256(dump)
-    checksum = dump.with_name(dump.name + ".sha256")
-    checksum.write_text(f"{digest}  {dump.name}\n", encoding="ascii")
-    checksum.chmod(0o600)
-    with dump.open("rb") as handle:
-        tool.run(
-            tool.compose("exec", "-T", "db", "pg_restore", "-l"),
-            input=handle,
-            text=False,
-            timeout=120,
-        )
-    metadata = {
-        "label": label,
-        "created_at": utc_now(),
-        "commit": tool.git_commit(),
-        "migration": tool.migration_current(),
-        "dump": dump.name,
-        "sha256": digest,
-        "bytes": dump.stat().st_size,
-        "images": {
-            "backend": tool.image_id(BACKEND_IMAGE),
-            "web": tool.image_id(WEB_IMAGE),
-        },
-    }
-    metadata_path = backup_dir / f"backup-{stamp}.json"
-    _write_private(metadata_path, metadata)
-    _write_private(backup_dir / "latest-backup.json", metadata)
+        _write_private_bytes(checksum, f"{digest}  {dump.name}\n".encode("ascii"))
+        metadata = {
+            "label": label,
+            "status": "verified",
+            "created_at": utc_now(),
+            "commit": tool.git_commit(),
+            "migration": tool.migration_current(),
+            "dump": dump.name,
+            "sha256": digest,
+            "bytes": dump.stat().st_size,
+            "images": {
+                "backend": tool.image_id(BACKEND_IMAGE),
+                "web": tool.image_id(WEB_IMAGE),
+            },
+        }
+        _write_private(metadata_path, metadata)
+        _write_private(backup_dir / "latest-backup.json", metadata)
+    except Exception:
+        # Do not leave a complete archive without its checksum/metadata. Such
+        # an orphan is exactly what an operator could mistake for a valid backup.
+        partial.unlink(missing_ok=True)
+        dump.unlink(missing_ok=True)
+        checksum.unlink(missing_ok=True)
+        metadata_path.unlink(missing_ok=True)
+        raise
     print(f"Backup archive: {dump}")
     print(f"Backup checksum: {checksum}")
     print(f"Backup metadata: {metadata_path}")
     print(f"Restore listing verified; migration {metadata['migration']}")
     return metadata
+
+
+def prune_backups(
+    tool: Tool, *, keep: int | None = None, apply: bool = False
+) -> dict[str, Any]:
+    """Apply a guarded retention policy, dry-run unless explicitly asked."""
+    keep_count = keep if keep is not None else tool.config.retention
+    if keep_count < 2:
+        raise ToolError("retention must keep at least two backups")
+    directory = tool.config.backup_dir
+    protected: set[str] = set()
+    protected_names = ["last-good.json", "latest-backup.json"]
+    protected_names.extend(path.name for path in directory.glob("deploy-*.json"))
+    for metadata_name in protected_names:
+        path = directory / metadata_name
+        if not path.is_file():
+            continue
+        payload = _read_json(path)
+        if not isinstance(payload, dict):
+            continue
+        if metadata_name.startswith("deploy-") and payload.get("status") == "failed":
+            continue
+        # A deployment record points at its pre-deploy archive with "backup";
+        # a backup record uses "dump". Protect either form.
+        for key in ("backup", "dump"):
+            if isinstance(payload.get(key), str):
+                protected.add(str(payload[key]))
+    candidates = sorted(
+        directory.glob("backup-*.json"),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    removed: list[str] = []
+    planned: list[str] = []
+    for metadata_path in candidates[keep_count:]:
+        metadata = _read_json(metadata_path)
+        if not isinstance(metadata, dict):
+            raise ToolError(f"invalid backup metadata: {metadata_path.name}")
+        name = metadata.get("dump")
+        if (
+            not isinstance(name, str)
+            or Path(name).name != name
+            or not name.endswith(".pgdump")
+        ):
+            raise ToolError(f"unsafe backup metadata: {metadata_path.name}")
+        dump = directory / name
+        checksum = dump.with_name(dump.name + ".sha256")
+        if not dump.is_file() or not checksum.is_file():
+            raise ToolError(
+                f"refusing retention while {name} or its checksum is missing"
+            )
+        if name in protected:
+            raise ToolError(
+                f"refusing retention: {name} is referenced by last-good or latest backup"
+            )
+        planned.append(name)
+        if apply:
+            dump.unlink()
+            checksum.unlink()
+            metadata_path.unlink()
+            removed.append(name)
+    result = {
+        "keep": keep_count,
+        "dry_run": not apply,
+        "planned": planned,
+        "removed": removed,
+    }
+    for name in planned:
+        print(f"{'DELETE' if apply else 'WOULD DELETE'} {name}")
+    if not planned:
+        print(f"Retention: nothing to prune (keep {keep_count})")
+    return result
 
 
 def _tag_previous_images(tool: Tool, metadata: dict[str, Any]) -> dict[str, str | None]:
@@ -519,32 +740,23 @@ def _tag_previous_images(tool: Tool, metadata: dict[str, Any]) -> dict[str, str 
 
 
 def _wait_for_ready(
-    tool: Tool, *, wait_seconds: int, require_storm: bool = True
+    tool: Tool, *, wait_seconds: int, require_storm: bool = False
 ) -> None:
+    """Wait for deployment health only, never for live provider freshness.
+
+    Provider data is intentionally assessed later by :func:`verify`. Treating a
+    provider in its first collection cycle as a deployment failure makes a
+    healthy release look broken and encourages repeated upstream requests.
+    """
     deadline = time.monotonic() + max(wait_seconds, 0)
     last_error = ""
     while True:
         try:
             health = tool.http_json("/api/health")
             ready = tool.http_json("/api/ready")
-            storm_ok = True
-            storm_detail = ""
-            if require_storm:
-                storm = tool.http_json("/api/storm/status")
-                storm_ok = storm.get("state") == "ok" and storm.get("partial") is False
-                storm_detail = (
-                    f"storm={storm.get('state')} partial={storm.get('partial')}"
-                )
-            if (
-                health.get("status") == "ok"
-                and ready.get("status") == "ready"
-                and storm_ok
-            ):
+            if health.get("status") == "ok" and ready.get("status") == "ready":
                 return
-            last_error = (
-                f"health={health.get('status')} ready={ready.get('status')} "
-                f"{storm_detail}"
-            )
+            last_error = f"health={health.get('status')} ready={ready.get('status')}"
         except ToolError as error:
             last_error = str(error)
         if time.monotonic() >= deadline:
@@ -568,6 +780,108 @@ def health_check(tool: Tool, *, wait_seconds: int = 120) -> dict[str, Any]:
     }
     print("Rollback health passed")
     return result
+
+
+def _verification_label(entry: dict[str, Any]) -> str:
+    return str(entry.get("label") or entry["name"])
+
+
+def _check_source_state(
+    tool: Tool, entry: dict[str, Any], warnings: list[str]
+) -> tuple[dict[str, Any], Any, dict[str, Any]]:
+    label = _verification_label(entry)
+    data = tool.http_json(str(entry["path"]))
+    if entry.get("require_enabled") and not data.get("enabled"):
+        raise ToolError(f"{label} collection is disabled in production configuration")
+    state = data.get("state")
+    payload: dict[str, Any] = {
+        "state": state,
+        "last_success_at": data.get("last_success_at"),
+    }
+    for key in ("quota_used", "quota_limit"):
+        if key in data:
+            payload[key] = data.get(key)
+    issue = False
+    if state in {"fresh", "stale"}:
+        if state == "stale":
+            warnings.append(f"{label} source is stale")
+            issue = True
+    else:
+        warnings.append(f"{label} live data is {state or 'unavailable'}")
+        issue = True
+    normalized = str(state) if state else "unavailable"
+    status = {"state": normalized, "issue": issue, "pending": False}
+    return payload, normalized, status
+
+
+def _check_collection_present(
+    tool: Tool, entry: dict[str, Any], warnings: list[str]
+) -> tuple[dict[str, Any], Any, dict[str, Any]]:
+    label = _verification_label(entry)
+    data = tool.http_json(str(entry["path"]))
+    field = str(entry.get("field") or "items")
+    rows = data.get(field)
+    count = len(rows) if isinstance(rows, list) else 0
+    if count == 0:
+        warnings.append(f"{label} list is empty")
+    status = {"state": None, "issue": count == 0, "pending": False}
+    return {"count": count}, None, status
+
+
+def _check_provider_states(
+    tool: Tool, entry: dict[str, Any], warnings: list[str]
+) -> tuple[dict[str, Any], Any, dict[str, Any]]:
+    label = _verification_label(entry)
+    data = tool.http_json(str(entry["path"]))
+    field = str(entry.get("field") or "providers")
+    rows = data.get(field)
+    if not isinstance(rows, list) or not rows:
+        raise ToolError(f"{label} provider report is empty or malformed")
+    provider_states = {
+        str(row.get("provider", "unknown")): str(row.get("state", "unavailable"))
+        for row in rows
+        if isinstance(row, dict)
+    }
+    if not provider_states:
+        raise ToolError(f"{label} provider report has no provider rows")
+    failing = [name for name, state in provider_states.items() if state == "failing"]
+    pending = [name for name, state in provider_states.items() if state == "never"]
+    attention = [
+        name
+        for name, state in provider_states.items()
+        if state in {"stale", "cooldown"}
+    ]
+    if failing:
+        warnings.append(f"{label} providers failing: " + ", ".join(sorted(failing)))
+    if pending:
+        warnings.append(
+            f"{label} providers awaiting first collection: "
+            + ", ".join(sorted(pending))
+        )
+    if attention:
+        warnings.append(
+            f"{label} providers needing attention: " + ", ".join(sorted(attention))
+        )
+    payload = {
+        "state": data.get("state"),
+        "requests_24h": data.get("requests_24h"),
+        "providers": provider_states,
+    }
+    status = {
+        "state": None,
+        "issue": bool(failing or attention),
+        "pending": bool(pending),
+    }
+    return payload, provider_states, status
+
+
+VERIFICATION_HANDLERS: dict[
+    str, Callable[..., tuple[dict[str, Any], Any, dict[str, Any]]]
+] = {
+    "collection_present": _check_collection_present,
+    "provider_states": _check_provider_states,
+    "source_state": _check_source_state,
+}
 
 
 def verify(
@@ -603,73 +917,71 @@ def verify(
             f"running commit {running_commit[:12]} does not match "
             f"{expected_commit[:12]}"
         )
-    checks["release"] = {
+    image_revisions = {
+        "backend": tool.image_revision(BACKEND_IMAGE),
+        "web": tool.image_revision(WEB_IMAGE),
+    }
+    mismatched = {
+        name: revision
+        for name, revision in image_revisions.items()
+        if revision != expected_commit
+    }
+    if mismatched:
+        raise ToolError(
+            "application image revision labels do not match the deployed commit: "
+            + ", ".join(
+                f"{name}={revision or 'missing'}"
+                for name, revision in sorted(mismatched.items())
+            )
+        )
+    checks["deployment"] = {
+        "status": "verified",
         "version": release.get("version"),
         "commit": running_commit,
         "migration": release.get("migration"),
+        "image_revisions": image_revisions,
     }
 
-    atlas = tool.http_json("/api/earthquakes/source")
-    atlas_state = atlas.get("state")
-    if atlas_state not in {"fresh", "stale"}:
-        raise ToolError(f"ATLAS source is {atlas_state}")
-    if atlas_state == "stale":
-        warnings.append("ATLAS source is stale")
-    checks["atlas"] = {
-        "state": atlas_state,
-        "last_success_at": atlas.get("last_success_at"),
-    }
-
-    skyline = tool.http_json("/api/skyline/source")
-    if not skyline.get("enabled"):
-        raise ToolError("SKYLINE collection is disabled")
-    skyline_state = skyline.get("state")
-    if skyline_state not in {"fresh", "stale"}:
-        raise ToolError(f"SKYLINE source is {skyline_state}")
-    if skyline_state == "stale":
-        warnings.append("SKYLINE source is stale")
-    checks["skyline"] = {
-        "state": skyline_state,
-        "last_success_at": skyline.get("last_success_at"),
-        "quota_used": skyline.get("quota_used"),
-        "quota_limit": skyline.get("quota_limit"),
-    }
-
-    airports = tool.http_json("/api/skyline/airports")
-    if not isinstance(airports.get("items"), list) or not airports["items"]:
-        raise ToolError("airport list is empty")
-    checks["airports"] = {"count": len(airports["items"])}
-
-    providers = tool.http_json("/api/storm/providers")
-    provider_rows = providers.get("providers")
-    if not isinstance(provider_rows, list):
-        raise ToolError("STORM provider report is malformed")
-    failing = [
-        row.get("provider", "unknown")
-        for row in provider_rows
-        if row.get("state") in {"failing", "never"}
-    ]
-    if failing:
-        raise ToolError("STORM providers failing: " + ", ".join(sorted(failing)))
-    stale = [
-        row.get("provider", "unknown")
-        for row in provider_rows
-        if row.get("state") in {"stale", "cooldown"}
-    ]
-    if stale:
-        warnings.append(
-            "STORM providers needing attention: " + ", ".join(sorted(stale))
-        )
-    checks["storm"] = {
-        "state": providers.get("state"),
-        "requests_24h": providers.get("requests_24h"),
-        "providers": {
-            row.get("provider", "unknown"): row.get("state") for row in provider_rows
-        },
-    }
+    # Live-data checks come from the release manifest registry, so a future
+    # module adds its endpoint there instead of editing this control flow.
+    # Live state is reported separately and never turns a healthy deployment
+    # into a failed one; a provider awaiting its first cycle is "pending".
+    module_live: dict[str, Any] = {}
+    live_states: dict[str, str] = {}
+    issues = False
+    pending = False
+    for entry in manifest["verification"]:
+        name = str(entry["name"])
+        handler = VERIFICATION_HANDLERS[str(entry["kind"])]
+        payload, live_value, status = handler(tool, entry, warnings)
+        checks[name] = payload
+        if live_value is not None:
+            module_live[name] = live_value
+        if status["state"] is not None:
+            live_states[name] = str(status["state"])
+        issues = issues or bool(status["issue"])
+        pending = pending or bool(status["pending"])
 
     tool.worker_check()
-    checks["worker"] = {"heartbeat": "fresh"}
+    checks["infrastructure"] = {
+        "health": "ok",
+        "readiness": "ready",
+        "worker": "fresh",
+    }
+
+    if live_states and not set(live_states.values()).intersection({"fresh", "stale"}):
+        live_status = "unavailable"
+    elif issues:
+        live_status = "degraded"
+    elif pending:
+        live_status = "pending"
+    else:
+        live_status = "fresh"
+    checks["live_data"] = {
+        "status": live_status,
+        **module_live,
+        "note": "Live state is separate from deployment health.",
+    }
 
     result = {"checks": checks, "warnings": warnings, "generated_at": utc_now()}
     if json_path:
@@ -683,13 +995,38 @@ def verify(
     return result
 
 
-def deploy(tool: Tool, *, yes: bool, wait_seconds: int = 120) -> dict[str, Any]:
+def deploy(
+    tool: Tool,
+    *,
+    yes: bool,
+    wait_seconds: int = 120,
+    expect_commit: str | None = None,
+    expect_tag: str | None = None,
+) -> dict[str, Any]:
     if not yes:
         raise ToolError("refusing to deploy without --yes")
-    manifest = preflight(tool)
+    with deployment_lock(tool):
+        return _deploy_locked(
+            tool,
+            wait_seconds=wait_seconds,
+            expect_commit=expect_commit,
+            expect_tag=expect_tag,
+        )
+
+
+def _deploy_locked(
+    tool: Tool,
+    *,
+    wait_seconds: int,
+    expect_commit: str | None = None,
+    expect_tag: str | None = None,
+) -> dict[str, Any]:
+    manifest = preflight(tool, expect_commit=expect_commit, expect_tag=expect_tag)
     backup = create_backup(tool, label="pre-deploy")
     commit = tool.git_commit()
     build_date = utc_now()
+    previous_release = _safe_api(tool, "/api/release")
+    from_migration = tool.migration_current()
     previous = _tag_previous_images(tool, {})
     environment = os.environ.copy()
     environment["NEXUS_GIT_COMMIT"] = commit
@@ -697,19 +1034,39 @@ def deploy(tool: Tool, *, yes: bool, wait_seconds: int = 120) -> dict[str, Any]:
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     metadata_path = tool.config.backup_dir / f"deploy-{stamp}.json"
     metadata = {
+        "status": "started",
         "created_at": utc_now(),
         "version": manifest["version"],
         "commit": commit,
+        "release_ref": expect_tag or expect_commit,
+        "release_tag": expect_tag,
+        "git_describe": tool.output(
+            tool.git("describe", "--tags", "--always"), allow_failure=True
+        ),
         "build_date": build_date,
+        "from_migration": from_migration,
+        "target_migration": manifest["migration"],
+        "compose_sha256": _sha256(tool.config.compose_file),
+        "previous_release": previous_release,
         "backup": backup["dump"],
+        "backup_sha256": backup["sha256"],
+        "backup_metadata": backup,
         "previous_images": previous,
     }
+    # Persist intent before changing images or the database. A process failure
+    # must not erase the evidence needed to recover or diagnose the attempt.
+    _write_private(metadata_path, metadata)
     try:
         tool.run(
             tool.compose("build", "api", "web"),
             env=environment,
             timeout=1800,
         )
+        metadata["images"] = {
+            "backend": tool.image_id(BACKEND_IMAGE),
+            "web": tool.image_id(WEB_IMAGE),
+        }
+        _write_private(metadata_path, metadata)
         tool.run(
             tool.compose(
                 "run",
@@ -728,8 +1085,10 @@ def deploy(tool: Tool, *, yes: bool, wait_seconds: int = 120) -> dict[str, Any]:
             timeout=360,
         )
         verify_result = verify(tool, wait_seconds=wait_seconds)
-    except ToolError:
+    except Exception as error:
         metadata["status"] = "failed"
+        metadata["error"] = sanitize(str(error))[:1000]
+        metadata["failed_at"] = utc_now()
         _write_private(metadata_path, metadata)
         print(
             "Deployment did not complete. Previous images are tagged "
@@ -739,29 +1098,38 @@ def deploy(tool: Tool, *, yes: bool, wait_seconds: int = 120) -> dict[str, Any]:
         )
         raise
     metadata["status"] = "verified"
+    metadata["verified_at"] = utc_now()
     metadata["verification"] = verify_result
     _write_private(metadata_path, metadata)
+    _write_private(tool.config.backup_dir / "last-good.json", metadata)
     print(f"Deployment metadata: {metadata_path}")
+    print("Known-good release recorded in last-good.json")
     return metadata
 
 
 def _latest_metadata(tool: Tool) -> dict[str, Any]:
-    deploys = sorted(
+    """Return only a verified known-good record, never a failed attempt."""
+    last_good = tool.config.backup_dir / "last-good.json"
+    if last_good.is_file():
+        payload = _read_json(last_good)
+        if not isinstance(payload, dict) or payload.get("status") not in {
+            None,
+            "verified",
+        }:
+            raise ToolError("last-good deployment metadata is invalid")
+        return payload
+    for path in sorted(
         tool.config.backup_dir.glob("deploy-*.json"),
-        key=lambda path: path.stat().st_mtime,
+        key=lambda item: item.stat().st_mtime,
         reverse=True,
-    )
-    candidates = deploys or sorted(
-        tool.config.backup_dir.glob("backup-*.json"),
-        key=lambda path: path.stat().st_mtime,
-        reverse=True,
-    )
-    if not candidates:
-        raise ToolError("no deployment or backup metadata found")
-    payload = _read_json(candidates[0])
-    if not isinstance(payload, dict):
-        raise ToolError("deployment metadata is invalid")
-    return payload
+    ):
+        payload = _read_json(path)
+        if (
+            isinstance(payload, dict)
+            and payload.get("status", "verified") == "verified"
+        ):
+            return payload
+    raise ToolError("no verified deployment or backup metadata found")
 
 
 def _verify_backup(tool: Tool, backup: Path) -> None:
@@ -783,6 +1151,45 @@ def _verify_backup(tool: Tool, backup: Path) -> None:
         )
 
 
+def _schema_compatibility(
+    tool: Tool, metadata: dict[str, Any], downgrade_to: str | None
+) -> tuple[str, str | None]:
+    """Fail closed unless the database can serve the recorded release."""
+    current = tool.migration_current()
+    # A known-good release is compatible with its own target schema, not the
+    # schema that happened to exist before it was first deployed.
+    compatible = (
+        metadata.get("target_migration")
+        or metadata.get("migration")
+        or metadata.get("from_migration")
+    )
+    target = metadata.get("target_migration")
+    if not isinstance(compatible, str) or not re.fullmatch(
+        r"[0-9a-z_]{1,64}", compatible
+    ):
+        raise ToolError(
+            "recorded release has no schema compatibility metadata; refusing "
+            "to guess whether the database matches its images"
+        )
+    if downgrade_to:
+        if not re.fullmatch(r"[0-9a-z_]{1,64}", downgrade_to):
+            raise ToolError("invalid --downgrade-to migration identifier")
+        if downgrade_to != compatible:
+            raise ToolError(
+                f"target migration {downgrade_to} is not the recorded compatible "
+                f"revision {compatible}; refusing unverified schema downgrade"
+            )
+        return current, downgrade_to
+    if current != compatible:
+        raise ToolError(
+            f"database migration {current} is not compatible with the recorded "
+            f"release schema {compatible}; supply --downgrade-to {compatible} "
+            "with an explicit destructive confirmation"
+            + (f" (recorded target was {target})" if target else "")
+        )
+    return current, None
+
+
 def rollback(
     tool: Tool,
     *,
@@ -790,6 +1197,7 @@ def rollback(
     downgrade_to: str | None,
     backup: Path | None,
     confirm_destructive: bool,
+    allow_compose_change: bool = False,
     wait_seconds: int = 120,
 ) -> dict[str, Any]:
     if not yes:
@@ -800,40 +1208,111 @@ def rollback(
         if backup is None:
             raise ToolError("schema downgrade requires --backup")
         _verify_backup(tool, backup)
+    with deployment_lock(tool):
+        return _rollback_locked(
+            tool,
+            downgrade_to=downgrade_to,
+            backup=backup,
+            allow_compose_change=allow_compose_change,
+            wait_seconds=wait_seconds,
+        )
+
+
+def _rollback_locked(
+    tool: Tool,
+    *,
+    downgrade_to: str | None,
+    backup: Path | None,
+    allow_compose_change: bool,
+    wait_seconds: int,
+) -> dict[str, Any]:
     metadata = _latest_metadata(tool)
+    recorded_compose = metadata.get("compose_sha256")
+    if not isinstance(recorded_compose, str) or not tool.config.compose_file.is_file():
+        raise ToolError(
+            "recorded release has no compose compatibility hash; refusing to "
+            "restore images against an unverified configuration"
+        )
+    current_compose = _sha256(tool.config.compose_file)
+    if current_compose != recorded_compose and not allow_compose_change:
+        raise ToolError(
+            "compose.yaml differs from the verified release; inspect the change "
+            "and pass --allow-compose-change only after confirming old images "
+            "can start with the current configuration"
+        )
     images = metadata.get("images") or metadata.get("previous_images") or {}
     backend = images.get("backend")
     web = images.get("web")
     if not backend or not web:
         raise ToolError("no preserved application images are recorded")
-    if downgrade_to:
+    current, requested_downgrade = _schema_compatibility(tool, metadata, downgrade_to)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    state_path = tool.config.backup_dir / f"rollback-{stamp}.json"
+    state: dict[str, Any] = {
+        "status": "started",
+        "started_at": utc_now(),
+        "from_migration": current,
+        "target_migration": requested_downgrade or current,
+        "release_commit": metadata.get("commit"),
+        "images": {"backend": backend, "web": web},
+        "backup": backup.name if backup else None,
+    }
+    _write_private(state_path, state)
+    try:
+        # Stop consumers before any schema change and before swapping images.
+        tool.run(tool.compose("stop", "api", "worker"), timeout=120)
+        if requested_downgrade:
+            tool.run(
+                tool.compose(
+                    "run",
+                    "--rm",
+                    "--no-deps",
+                    "migrate",
+                    "alembic",
+                    "downgrade",
+                    requested_downgrade,
+                ),
+                timeout=600,
+            )
+            actual = tool.migration_current()
+            if actual != requested_downgrade:
+                raise ToolError(
+                    f"schema downgrade ended at {actual}, expected {requested_downgrade}"
+                )
+        tool.run(tool.docker("tag", backend, BACKEND_IMAGE))
+        tool.run(tool.docker("tag", web, WEB_IMAGE))
+        # Explicit services and --no-deps prevent the one-shot migrate service
+        # from re-upgrading a deliberately downgraded database. Retaining the
+        # existing db container also avoids touching its volume.
         tool.run(
             tool.compose(
-                "run",
-                "--rm",
+                "up",
+                "-d",
+                "--no-build",
                 "--no-deps",
-                "migrate",
-                "alembic",
-                "downgrade",
-                downgrade_to,
+                "--force-recreate",
+                "api",
+                "worker",
+                "web",
+                "--wait",
+                "--wait-timeout",
+                "180",
             ),
-            timeout=600,
+            timeout=360,
         )
-    tool.run(tool.docker("tag", backend, BACKEND_IMAGE))
-    tool.run(tool.docker("tag", web, WEB_IMAGE))
-    tool.run(
-        tool.compose(
-            "up",
-            "-d",
-            "--no-build",
-            "--force-recreate",
-            "--wait",
-            "--wait-timeout",
-            "180",
-        ),
-        timeout=360,
-    )
-    return health_check(tool, wait_seconds=wait_seconds)
+        result = health_check(tool, wait_seconds=wait_seconds)
+    except Exception as error:
+        state["status"] = "failed"
+        state["error"] = sanitize(str(error))[:1000]
+        state["failed_at"] = utc_now()
+        _write_private(state_path, state)
+        raise
+    state["status"] = "verified"
+    state["verified_at"] = utc_now()
+    state["result"] = result
+    _write_private(state_path, state)
+    print(f"Rollback metadata: {state_path}")
+    return result
 
 
 def _parse_json_lines(value: str) -> list[dict[str, Any]]:
@@ -1055,8 +1534,10 @@ def format_diagnostics(data: dict[str, Any]) -> str:
             f"{release.get('commit') or '(development build)'} "
             f"source={release.get('source', 'unknown')}"
         ),
-        f"Git: {data.get('git', {}).get('commit')} "
-        f"dirty={data.get('git', {}).get('dirty')}",
+        (
+            f"Git: {data.get('git', {}).get('commit')} "
+            f"dirty={data.get('git', {}).get('dirty')}"
+        ),
         "",
         "Containers:",
     ]
@@ -1088,17 +1569,25 @@ def format_diagnostics(data: dict[str, Any]) -> str:
             "",
             "Providers:",
             f"  STORM state: {(data.get('providers', {}).get('storm') or {}).get('state')}",
-            f"  SKYLINE state: "
-            f"{(data.get('providers', {}).get('skyline') or {}).get('state')}",
-            f"  ATLAS state: "
-            f"{(data.get('providers', {}).get('atlas') or {}).get('state')}",
+            (
+                f"  SKYLINE state: "
+                f"{(data.get('providers', {}).get('skyline') or {}).get('state')}"
+            ),
+            (
+                f"  ATLAS state: "
+                f"{(data.get('providers', {}).get('atlas') or {}).get('state')}"
+            ),
             f"  STORM requests 24h: {data.get('providers', {}).get('storm_requests_24h')}",
-            f"  SKYLINE quota: "
-            f"{(data.get('providers', {}).get('skyline') or {}).get('quota_used')}"
-            f"/{(data.get('providers', {}).get('skyline') or {}).get('quota_limit')}",
-            f"  Airport aircraft quota: "
-            f"{((data.get('providers', {}).get('airports') or {}).get('aircraft') or {}).get('quota_used')}"
-            f"/{((data.get('providers', {}).get('airports') or {}).get('aircraft') or {}).get('quota_limit')}",
+            (
+                f"  SKYLINE quota: "
+                f"{(data.get('providers', {}).get('skyline') or {}).get('quota_used')}"
+                f"/{(data.get('providers', {}).get('skyline') or {}).get('quota_limit')}"
+            ),
+            (
+                f"  Airport aircraft quota: "
+                f"{((data.get('providers', {}).get('airports') or {}).get('aircraft') or {}).get('quota_used')}"
+                f"/{((data.get('providers', {}).get('airports') or {}).get('aircraft') or {}).get('quota_limit')}"
+            ),
             "",
             "Latest collections:",
             f"  {data.get('latest_collections')}",
@@ -1139,11 +1628,22 @@ def write_diagnostics(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="NEXUS release tooling")
     subcommands = parser.add_subparsers(dest="command", required=True)
-    subcommands.add_parser("preflight", help="validate the production checkout")
+    preflight_parser = subcommands.add_parser(
+        "preflight", help="validate the production checkout"
+    )
     subcommands.add_parser("backup", help="create and verify a database backup")
     deploy_parser = subcommands.add_parser("deploy", help="build and deploy")
     deploy_parser.add_argument("--yes", action="store_true")
     deploy_parser.add_argument("--wait-seconds", type=int, default=120)
+    for identity_parser in (preflight_parser, deploy_parser):
+        identity_parser.add_argument(
+            "--expect-commit",
+            help="refuse unless HEAD matches this reviewed commit",
+        )
+        identity_parser.add_argument(
+            "--expect-tag",
+            help="refuse unless this tag exists and points at HEAD",
+        )
     verify_parser = subcommands.add_parser("verify", help="verify live services")
     verify_parser.add_argument("--wait-seconds", type=int, default=120)
     verify_parser.add_argument("--json", type=Path, dest="json_path")
@@ -1152,11 +1652,21 @@ def build_parser() -> argparse.ArgumentParser:
     rollback_parser.add_argument("--downgrade-to")
     rollback_parser.add_argument("--backup", type=Path)
     rollback_parser.add_argument("--confirm-destructive", action="store_true")
+    rollback_parser.add_argument("--allow-compose-change", action="store_true")
     rollback_parser.add_argument("--wait-seconds", type=int, default=120)
     diagnostics_parser = subcommands.add_parser(
         "diagnostics", help="collect a sanitized operator report"
     )
     diagnostics_parser.add_argument("--output-dir", type=Path)
+    prune_parser = subcommands.add_parser(
+        "prune-backups", help="apply the guarded backup retention policy"
+    )
+    prune_parser.add_argument("--keep", type=int)
+    prune_parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="delete old archives; without this flag the command is a dry run",
+    )
     return parser
 
 
@@ -1165,11 +1675,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     tool = Tool()
     try:
         if args.command == "preflight":
-            preflight(tool)
+            preflight(
+                tool,
+                expect_commit=args.expect_commit,
+                expect_tag=args.expect_tag,
+            )
         elif args.command == "backup":
             create_backup(tool)
         elif args.command == "deploy":
-            deploy(tool, yes=args.yes, wait_seconds=args.wait_seconds)
+            deploy(
+                tool,
+                yes=args.yes,
+                wait_seconds=args.wait_seconds,
+                expect_commit=args.expect_commit,
+                expect_tag=args.expect_tag,
+            )
         elif args.command == "verify":
             verify(
                 tool,
@@ -1183,6 +1703,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 downgrade_to=args.downgrade_to,
                 backup=args.backup,
                 confirm_destructive=args.confirm_destructive,
+                allow_compose_change=args.allow_compose_change,
                 wait_seconds=args.wait_seconds,
             )
         elif args.command == "diagnostics":
@@ -1191,6 +1712,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(format_diagnostics(data))
             print(f"\nReport: {text_path}")
             print(f"JSON: {json_path}")
+        elif args.command == "prune-backups":
+            prune_backups(tool, keep=args.keep, apply=args.apply)
         return 0
     except ToolError as error:
         print(f"ERROR: {sanitize(str(error))}", file=sys.stderr)

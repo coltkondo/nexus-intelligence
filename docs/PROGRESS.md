@@ -91,7 +91,7 @@ Verified locally on Windows with Docker Desktop and Chromium on December 6, 2026
 | Frontend | ESLint, Prettier, TypeScript and Vite passed. Vitest passed 12 tests. The existing Vite chunk-size warning for MapLibre remains. |
 | Browser fixtures | Playwright passed 10 tests in development and 10 through production Nginx, including ATLAS markers, filtering, and stale states. |
 
-See [README](../README.md#run-the-checks) for the reproducible quality and fixture commands and the [Compose runbook](DEPLOYMENT.md#prepare-and-start) for image builds and migration checks.
+See [README](../README.md#run-the-checks) for the reproducible quality and fixture commands and the [Compose runbook](DEPLOYMENT.md#8-first-time-installation) for image builds and migration checks.
 
 ### Remaining risks
 
@@ -887,3 +887,71 @@ Production preflight, backup, deployment, restore, browser access, resource
 measurements and a 24–72 hour soak remain unverified. See
 [PHASE_5H_RELEASE_READINESS.md](PHASE_5H_RELEASE_READINESS.md) and
 [PHASE_5H_OPERATOR_HANDOFF.md](PHASE_5H_OPERATOR_HANDOFF.md).
+
+## Standardized production deployment workflow
+
+Formalized the Phase 5H release tooling into one permanent, module-independent
+deployment workflow on December 8, 2026. This was development documentation and
+tooling work only. No commit, tag, push, image publication, production
+deployment or homelab change was made.
+
+### Implemented
+
+- Replaced the long mixed-purpose runbook with `docs/DEPLOYMENT.md` as the single
+  authoritative guide. It separates first install, routine release,
+  configuration-changing release, database-migration release, failed-deployment
+  recovery, application rollback and database restoration, and includes the full
+  development-to-production path: review, checks, commit, tag, push, SSH, fetch,
+  detached checkout, checkout verification, environment delta, preflight,
+  deploy, verify and diagnostics.
+- Added `docs/QUICK_DEPLOY.md` with the minimum routine commands and links to the
+  exceptional procedures. The full guide retains the current module
+  configuration tables and the historical downgrade/restore commands in
+  appendices, so no safety detail was dropped.
+- Added `--expect-tag` and `--expect-commit` to `preflight.sh` and `deploy.sh`.
+  Preflight now always verifies the full 40-character `HEAD`; a tag that does not
+  exist or does not point at `HEAD` fails closed. Deployment metadata records the
+  reviewed tag.
+- Replaced the hardcoded ATLAS/SKYLINE/airport/STORM verification block with a
+  manifest-driven registry. `backend/app/release_manifest.json` declares each
+  module's `source_state`, `collection_present` or `provider_states` check;
+  `scripts/release_tool.py` validates the registry and iterates it. Adding a
+  module no longer requires editing `verify()` control flow, and a new response
+  shape needs one handler plus a test.
+- Kept the existing safety guarantees: clean tracked and untracked checkout,
+  atomic deployment lock, verified checksummed backup before build/migration,
+  last-good only after verification, Compose-hash and schema-compatibility
+  checks on rollback, guarded retention and sanitized diagnostics.
+- Updated `AGENTS.md` so future phases must maintain this workflow, keep the
+  manifest synchronized with Alembic, register module verification and document
+  configuration changes. Updated `README.md`, `RELEASE_HANDOFF.md`,
+  `PRODUCTION_ENVIRONMENT.md`, `PRODUCTION_VERIFICATION.md` and
+  `DEVELOPMENT_WORKFLOW.md` to treat `DEPLOYMENT.md` as authoritative; the Phase
+  5H handoff is marked as the historical record.
+
+### Verification
+
+Verified locally on Windows with Docker Desktop on December 8, 2026. Production
+was not accessed.
+
+| Check | Result |
+| --- | --- |
+| Backend | Pytest passed **325 tests, 1 skipped**; the skip is the isolated PostgreSQL regression unless `NEXUS_TEST_DATABASE_URL` is set. |
+| Release tooling | **37 release-tool cases passed**, including the manifest registry, tag/commit identity gates and a sequence covering initial deployment, a subsequent commit, a repeat of that release, a failed deployment and recovery to the recorded last-good images. |
+| Backend quality | Ruff lint and format check passed for **78 backend and script files**. |
+| Scripts | `bash -n` passed for every shell wrapper; `release_tool.py preflight --help` passed. |
+| Compose | `docker compose -f compose.yaml -f compose.dev.yaml config --quiet` passed with placeholder database passwords; no real environment file was read. |
+| Manifest | The manifest declares verification entries for ATLAS, SKYLINE, airport reference and STORM, and its migration still equals the Alembic head. |
+| Workspace | `git diff --check` reported no whitespace errors; only existing CRLF advisories were printed. |
+| Not run | Frontend suites, image builds and a real Compose deployment sequence were not rerun because this change adds no frontend or runtime dependency; no commit or release tag exists, so the deploy tooling cannot run against a clean checkout as designed. |
+
+### Readiness
+
+The workflow is development-verified at the release-tool and documentation
+layer. A real isolated Compose deployment sequence was not executed: the tooling
+requires a committed checkout and an existing database, and the workspace
+remains uncommitted. Production preflight, deploy, rollback, restore, provider
+freshness, Tailscale access, resource readings and a 24–72 hour soak remain
+outstanding. The operator should follow
+[DEPLOYMENT.md](DEPLOYMENT.md) and record evidence in
+[PRODUCTION_VERIFICATION.md](PRODUCTION_VERIFICATION.md).

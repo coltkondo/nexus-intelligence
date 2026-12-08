@@ -54,7 +54,7 @@ Estimated motion uses reported speed and track for at most sixty seconds after a
 
 Dashed cyan trails join stored fixes and break across gaps over twenty minutes. Amber segments show optional estimates. Charts contain measured samples from the past six hours. The interface labels stale, missing and unavailable data and limits the displayed snapshot to 1,000 aircraft. Receiver coverage varies, and the interface is unsuitable for flight navigation.
 
-The browser uses OpenFreeMap Dark by default and falls back to bundled Natural Earth geography if the service fails. Set `openFreeMapStyle` in `frontend/public/map-config.json` or select **Local geography** in the workspace. The [deployment runbook](docs/DEPLOYMENT.md) describes production configuration.
+The browser uses OpenFreeMap Dark by default and falls back to bundled Natural Earth geography if the service fails. Set `openFreeMapStyle` in `frontend/public/map-config.json` or select **Local geography** in the workspace. The [production deployment guide](docs/DEPLOYMENT.md) describes production configuration.
 
 ## Weather data and radar (STORM)
 
@@ -82,26 +82,28 @@ Responses carry provider state, freshness and attribution; a failing provider pr
 The release candidate includes a static manifest in
 `backend/app/release_manifest.json`, exposed without secrets at `/api/release`
 and in the System status dialog. The manifest names the version, supported
-migration, included modules, required environment variable names and known
-limitations; the image build supplies the reviewed commit and UTC build date.
+migration, included modules, required environment variable names, known
+limitations and the module verification registry that `verify.sh` reads; the
+image build supplies the reviewed commit and UTC build date.
 
 Operator commands are wrappers around `scripts/release_tool.py`:
 
 ```bash
-./scripts/preflight.sh
-./scripts/deploy.sh --yes
+./scripts/preflight.sh --expect-tag <release-tag>
+./scripts/deploy.sh --yes --expect-tag <release-tag>
 ./scripts/verify.sh --wait-seconds 180
 ./scripts/diagnostics.sh --output-dir /var/backups/nexus-intelligence/diagnostics
 ```
 
-`deploy.sh` requires explicit confirmation, creates a verified backup, preserves
-the previous image IDs, builds with release metadata, runs the migration and
-checks live readiness. It never regenerates secrets, removes a volume, or runs a
-destructive rollback automatically. Application and schema rollback remain
-explicit operator commands. See the exact [Phase 5H operator
-handoff](docs/PHASE_5H_OPERATOR_HANDOFF.md), the [release readiness
-report](docs/PHASE_5H_RELEASE_READINESS.md), and the authoritative [deployment
-runbook](docs/DEPLOYMENT.md#release-tooling).
+`deploy.sh` requires explicit confirmation, checks the reviewed release tag,
+creates a verified backup, preserves the previous image IDs, builds with release
+metadata, runs the migration and checks live readiness. It never regenerates
+secrets, removes a volume, or runs a destructive rollback automatically.
+Application and schema rollback remain explicit operator commands. The
+[production deployment guide](docs/DEPLOYMENT.md) is the single authoritative
+procedure; [quick deploy](docs/QUICK_DEPLOY.md) is the routine command card. The
+[Phase 5H operator handoff](docs/PHASE_5H_OPERATOR_HANDOFF.md) remains the
+historical release record.
 
 ## Run the checks
 
@@ -161,7 +163,7 @@ Remove-Item Env:NEXUS_USGS_ENABLED,Env:NEXUS_SKYLINE_ENABLED
 - [Airport reference](docs/AIRPORT_REFERENCE.md), [aviation weather](docs/AVIATION_WEATHER.md), and [airport analytics](docs/AIRPORT_ANALYTICS.md)
 - [STORM API](docs/STORM_API.md), [radar workspace](docs/STORM_RADAR.md), [atmosphere](docs/ATMOSPHERE.md) and [weather data](docs/STORM_DATA.md)
 - [Architecture](docs/ARCHITECTURE.md) for the Phase 5F composition boundary and [progress](docs/PROGRESS.md#phase-5f-cross-module-weather-intelligence) for its verification
-- [Deployment runbook](docs/DEPLOYMENT.md), [verification status](docs/PROGRESS.md), [Phase 4 release readiness](docs/RELEASE_READINESS.md) and [Phase 5G STORM reconciliation](docs/PHASE_5G_RECONCILIATION.md)
+- [Production deployment guide](docs/DEPLOYMENT.md), [quick deploy](docs/QUICK_DEPLOY.md), [verification status](docs/PROGRESS.md), [Phase 4 release readiness](docs/RELEASE_READINESS.md) and [Phase 5G STORM reconciliation](docs/PHASE_5G_RECONCILIATION.md)
 - [Production environment](docs/PRODUCTION_ENVIRONMENT.md), [development workflow](docs/DEVELOPMENT_WORKFLOW.md), [release handoff](docs/RELEASE_HANDOFF.md) and [production verification](docs/PRODUCTION_VERIFICATION.md)
 - [Phase 5H operator handoff](docs/PHASE_5H_OPERATOR_HANDOFF.md) and [release readiness](docs/PHASE_5H_RELEASE_READINESS.md)
 - [Repository instructions](AGENTS.md)

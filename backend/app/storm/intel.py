@@ -17,6 +17,7 @@ from urllib.parse import urlencode
 import httpx
 
 from app.storm.http import SyncFetchError, fetch_sync_bounded
+from app.storm.protection import GEOCODE_GUARD, POINT_GUARD, ProviderGuardError
 from app.storm.providers import open_meteo
 from app.storm.providers.base import ForecastPoint, StormDataError
 
@@ -242,9 +243,19 @@ def geocode(
                 "format": "json",
             }
         )
-        payload, _ = _fetch_json(
-            url, timeout=timeout, max_bytes=GEOCODE_MAX_BYTES, user_agent=user_agent
-        )
+        try:
+            with GEOCODE_GUARD.slot():
+                payload, _ = _fetch_json(
+                    url,
+                    timeout=timeout,
+                    max_bytes=GEOCODE_MAX_BYTES,
+                    user_agent=user_agent,
+                )
+        except ProviderGuardError as error:
+            raise IntelUnavailable(error.code) from error
+        except IntelUnavailable as error:
+            GEOCODE_GUARD.penalty(error.code)
+            raise
         raw = payload.get("results", [])
         if raw is None:
             raw = []
@@ -324,9 +335,19 @@ def point_forecast(
             past_hours=24,
             timezone=timezone,
         )
-        payload, size = _fetch_json(
-            url, timeout=timeout, max_bytes=POINT_MAX_BYTES, user_agent=user_agent
-        )
+        try:
+            with POINT_GUARD.slot():
+                payload, size = _fetch_json(
+                    url,
+                    timeout=timeout,
+                    max_bytes=POINT_MAX_BYTES,
+                    user_agent=user_agent,
+                )
+        except ProviderGuardError as error:
+            raise IntelUnavailable(error.code) from error
+        except IntelUnavailable as error:
+            POINT_GUARD.penalty(error.code)
+            raise
         try:
             batch = open_meteo.normalize(payload, requested_model=model)
         except StormDataError as error:

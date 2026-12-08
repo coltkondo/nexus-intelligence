@@ -9,7 +9,7 @@ Last reviewed: 2026-12-08.
 Related: [production environment](PRODUCTION_ENVIRONMENT.md),
 [release handoff](RELEASE_HANDOFF.md),
 [production verification](PRODUCTION_VERIFICATION.md),
-[deployment runbook](DEPLOYMENT.md).
+[production deployment guide](DEPLOYMENT.md), [quick deploy](QUICK_DEPLOY.md).
 
 ## 1. Purpose
 
@@ -328,6 +328,7 @@ A development phase is complete only when:
 - [Production environment](PRODUCTION_ENVIRONMENT.md)
 - [Release handoff](RELEASE_HANDOFF.md)
 - [Production verification](PRODUCTION_VERIFICATION.md)
-- [Deployment runbook](DEPLOYMENT.md)
+- [Production deployment guide](DEPLOYMENT.md)
+- [Quick deploy](QUICK_DEPLOY.md)
 - [Architecture](ARCHITECTURE.md)
 - [Phase 5G reconciliation](PHASE_5G_RECONCILIATION.md)

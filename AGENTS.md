@@ -16,3 +16,12 @@
 - Every completed phase supplies the fourteen-section handoff in `docs/RELEASE_HANDOFF.md` and records executed local verification in `docs/PROGRESS.md`.
 - Preserve the documented constraints: CPU-only, bounded memory/disk/caches, provider budgets, loopback-only ports, private network, no paid services and no runtime dependency on the operator's desktop.
 - Deployment, commit, push, image publication and homelab changes require an explicit request. Never create, read or copy production secrets or the protected environment file.
+
+## Deployment workflow
+
+- `docs/DEPLOYMENT.md` is the single authoritative deployment procedure and `docs/QUICK_DEPLOY.md` is the routine command card. Do not add per-module deployment scripts, a second runbook or a CI/CD dependency.
+- Keep release tooling module-independent. A new module adds an entry to the `verification` array in `backend/app/release_manifest.json`; `scripts/release_tool.py` must not hardcode module names in `verify()`.
+- Keep the manifest `version`, `migration` and `upgrade_from` synchronized with the Alembic head. `backend/tests/test_release.py` enforces the migration identity.
+- Document every new or changed environment variable in the fourteen-section release handoff, `compose.yaml` forwarding, `.env.production.example` where applicable and the module configuration appendix in `docs/DEPLOYMENT.md`.
+- Release identity is an annotated tag on a reviewed commit. Preflight requires a clean tracked and untracked checkout; preflight and deploy accept `--expect-tag`. Routine releases must use the same commands for every module.
+- Record executed local checks in `docs/PROGRESS.md` and keep deterministic tests separate from live-provider smoke tests.

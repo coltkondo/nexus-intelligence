@@ -44,6 +44,9 @@ export default function StormAnalysis({
   intel,
   loading,
   error,
+  stale = false,
+  retrying = false,
+  onRetry,
   locations,
   onSelectLocation,
   onClose,
@@ -53,6 +56,9 @@ export default function StormAnalysis({
   intel: StormIntel | null;
   loading: boolean;
   error: string | null;
+  stale?: boolean;
+  retrying?: boolean;
+  onRetry?: () => void;
   locations: StormLocation[];
   onSelectLocation: (location: StormLocation) => void;
   onClose: () => void;
@@ -175,30 +181,42 @@ export default function StormAnalysis({
             Loading stored forecast and nearby stations…
           </p>
         )}
-        {tab !== "region" && error && !loading && (
-          <p className="storm-note storm-warning-note" role="alert">
-            {error}
-          </p>
+        {tab !== "region" && error && (
+          <div className="storm-note storm-warning-note" role="alert">
+            <p>{error}</p>
+            {stale && (
+              <p>
+                Showing the last successful snapshot for this selection; the
+                forecast and observation timestamps were not rewritten.
+              </p>
+            )}
+            {onRetry && (
+              <button
+                type="button"
+                className="storm-link-button"
+                onClick={onRetry}
+                disabled={retrying}
+              >
+                {retrying ? "Retrying…" : "Retry weather data"}
+              </button>
+            )}
+          </div>
         )}
-        {!loading && !error && tab === "saved" && (
+        {!loading && tab === "saved" && (
           <SavedLocations
             intel={intel}
             locations={locations}
             onSelectLocation={onSelectLocation}
           />
         )}
-        {!loading &&
-          !error &&
-          tab !== "saved" &&
-          tab !== "region" &&
-          !intel && (
-            <p className="storm-note">
-              Select a location on the map, search for a place, or choose a
-              saved location to load its forecast.
-            </p>
-          )}
+        {!loading && tab !== "saved" && tab !== "region" && !intel && (
+          <p className="storm-note">
+            Select a location on the map, search for a place, or choose a saved
+            location to load its forecast.
+          </p>
+        )}
         {tab === "region" && <RegionAnalysis bbox={bbox} />}
-        {!loading && !error && intel && tab === "hourly" && (
+        {intel && tab === "hourly" && (
           <>
             <div className="storm-analysis-subhead">
               <div
@@ -275,7 +293,7 @@ export default function StormAnalysis({
             )}
           </>
         )}
-        {!loading && !error && intel && tab === "daily" && (
+        {intel && tab === "daily" && (
           <>
             <div className="storm-analysis-subhead">
               <span className="storm-note">
@@ -364,7 +382,7 @@ export default function StormAnalysis({
             )}
           </>
         )}
-        {!loading && !error && intel && tab === "charts" && (
+        {intel && tab === "charts" && (
           <StormCharts intel={intel} units={units} />
         )}
       </div>

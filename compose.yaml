@@ -164,6 +164,9 @@ services:
     build:
       context: ./frontend
       target: production
+      args:
+        NEXUS_GIT_COMMIT: ${NEXUS_GIT_COMMIT:-unknown}
+        NEXUS_BUILD_DATE: ${NEXUS_BUILD_DATE:-unknown}
     image: nexus-intelligence-web:0.1.0
     init: true
     ports: ["127.0.0.1:8090:8080"]

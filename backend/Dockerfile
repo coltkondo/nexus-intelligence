@@ -10,6 +10,9 @@ RUN uv sync --locked --no-dev --no-install-project --no-cache
 FROM python AS runtime
 ARG NEXUS_GIT_COMMIT=unknown
 ARG NEXUS_BUILD_DATE=unknown
+LABEL org.opencontainers.image.revision="$NEXUS_GIT_COMMIT" \
+      org.opencontainers.image.created="$NEXUS_BUILD_DATE" \
+      org.opencontainers.image.title="nexus-intelligence-backend"
 ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     NEXUS_GIT_COMMIT=$NEXUS_GIT_COMMIT NEXUS_BUILD_DATE=$NEXUS_BUILD_DATE
 WORKDIR /app

@@ -22,6 +22,8 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from app.storm.protection import TILE_GUARD, ProviderGuardError
+
 NOWCOAST_HOST = "nowcoast.noaa.gov"
 IEM_HOST = "mesonet.agron.iastate.edu"
 ALLOWED_HOSTS = frozenset({NOWCOAST_HOST, IEM_HOST})
@@ -111,8 +113,21 @@ class TileCache:
 
 CACHE = TileCache(CACHE_ENTRIES, CACHE_TTL_SECONDS, CACHE_MAX_BYTES)
 _SEMAPHORE = threading.BoundedSemaphore(MAX_CONCURRENT_FETCHES)
+_KEY_LOCKS: dict[str, threading.Lock] = {}
+_KEY_LOCKS_LOCK = threading.Lock()
 _CLIENT: httpx.Client | None = None
 _CLIENT_LOCK = threading.Lock()
+
+
+def _key_lock(key: str) -> threading.Lock:
+    with _KEY_LOCKS_LOCK:
+        return _KEY_LOCKS.setdefault(key, threading.Lock())
+
+
+def _drop_key_lock(key: str, lock: threading.Lock) -> None:
+    with _KEY_LOCKS_LOCK:
+        if _KEY_LOCKS.get(key) is lock:
+            _KEY_LOCKS.pop(key, None)
 
 
 def _client() -> httpx.Client:
@@ -247,15 +262,32 @@ def fetch_tile(
     hit = CACHE.get(key)
     if hit is not None:
         return hit
-    url = upstream_url(
-        provider=provider,
-        product=product,
-        frame_url=frame_url,
-        frame_time=frame_time,
-        z=z,
-        x=x,
-        y=y,
-    )
-    fetched = _download(url, user_agent, timeout)
-    CACHE.put(key, fetched)
-    return fetched
+    lock = _key_lock(key)
+    try:
+        with lock:
+            # A duplicate request may have completed while this one waited.
+            hit = CACHE.get(key)
+            if hit is not None:
+                return hit
+            url = upstream_url(
+                provider=provider,
+                product=product,
+                frame_url=frame_url,
+                frame_time=frame_time,
+                z=z,
+                x=x,
+                y=y,
+            )
+            try:
+                with TILE_GUARD.slot():
+                    fetched = _download(url, user_agent, timeout)
+            except ProviderGuardError as error:
+                raise TileUnavailable(error.code) from error
+            except TileUnavailable as error:
+                if str(error).startswith("upstream") or str(error) == "timeout":
+                    TILE_GUARD.penalty(error)
+                raise
+            CACHE.put(key, fetched)
+            return fetched
+    finally:
+        _drop_key_lock(key, lock)

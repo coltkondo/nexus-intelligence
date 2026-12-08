@@ -8,6 +8,62 @@ import type {
 import type { StormCoverage, StormFrame, StormProduct } from "./timeline";
 
 const BASE = "/api/storm";
+const REQUEST_TIMEOUT_MS = 15_000;
+
+export class StormApiError extends Error {
+  readonly status: number | null;
+  readonly code: "http" | "network" | "timeout" | "invalid_response";
+  readonly retryAfterSeconds: number | null;
+
+  constructor(
+    message: string,
+    options: {
+      status?: number | null;
+      code?: "http" | "network" | "timeout" | "invalid_response";
+      retryAfterSeconds?: number | null;
+    } = {},
+  ) {
+    super(message);
+    this.name = "StormApiError";
+    this.status = options.status ?? null;
+    this.code = options.code ?? "http";
+    this.retryAfterSeconds = options.retryAfterSeconds ?? null;
+  }
+}
+
+function retryAfterSeconds(response: Response): number | null {
+  const header = response.headers.get("Retry-After")?.trim();
+  if (!header) return null;
+  if (/^\d+$/.test(header)) {
+    const seconds = Number(header);
+    return Number.isFinite(seconds) ? Math.max(1, Math.min(seconds, 60)) : null;
+  }
+  const at = Date.parse(header);
+  if (!Number.isFinite(at)) return null;
+  return Math.max(1, Math.min(60, Math.ceil((at - Date.now()) / 1000)));
+}
+
+export function isRetryableStormError(error: unknown): boolean {
+  return (
+    error instanceof StormApiError &&
+    (error.code === "network" ||
+      error.code === "timeout" ||
+      // A 429 is deliberately surfaced immediately. Automatically retrying it
+      // would spend another provider request while the provider is throttling.
+      (error.status !== null && error.status >= 500))
+  );
+}
+
+function stormRetry(failureCount: number, error: unknown): boolean {
+  return failureCount < 1 && isRetryableStormError(error);
+}
+
+function stormRetryDelay(error: unknown): number {
+  if (error instanceof StormApiError && error.retryAfterSeconds != null) {
+    return error.retryAfterSeconds * 1000;
+  }
+  return 750;
+}
 
 export interface StormSourceNotice {
   provider: string;
@@ -415,22 +471,79 @@ export interface StormSelectionInput {
   timezone?: string | null;
 }
 
-async function read<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(`${BASE}${path}`, {
-    signal,
-    headers: { Accept: "application/json" },
-  });
-  if (!response.ok) {
-    let detail = `HTTP ${response.status}`;
-    try {
-      const body = (await response.json()) as { detail?: unknown };
-      if (typeof body.detail === "string") detail = body.detail;
-    } catch {
-      // A non-JSON error body keeps the status-only message.
+export async function read<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
+  const abort = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener("abort", abort, { once: true });
+
+  try {
+    const response = await fetch(`${BASE}${path}`, {
+      signal: controller.signal,
+      headers: { Accept: "application/json" },
+    });
+
+    if (!response.ok) {
+      let detail = `HTTP ${response.status}`;
+      try {
+        const body = (await response.json()) as { detail?: unknown };
+        if (typeof body.detail === "string") detail = body.detail;
+      } catch {
+        // A non-JSON error body keeps the status-only message.
+      }
+      const retryAfter = retryAfterSeconds(response);
+      const message =
+        response.status === 429
+          ? retryAfter
+            ? `Too many weather requests. Try again in ${retryAfter}s.`
+            : "Too many weather requests. Try again shortly."
+          : response.status >= 500
+            ? "Weather data is temporarily unavailable. Radar playback is unaffected."
+            : `STORM request failed: ${detail}`;
+      throw new StormApiError(message, {
+        status: response.status,
+        retryAfterSeconds: retryAfter,
+      });
     }
-    throw new Error(`STORM request failed: ${detail}`);
+
+    try {
+      return (await response.json()) as T;
+    } catch {
+      if (timedOut) {
+        throw new StormApiError(
+          "STORM request timed out. Radar playback is unaffected.",
+          { code: "timeout" },
+        );
+      }
+      throw new StormApiError(
+        "Weather data was returned in an unexpected format. Radar playback is unaffected.",
+        { status: response.status, code: "invalid_response" },
+      );
+    }
+  } catch (error) {
+    if (error instanceof StormApiError) throw error;
+    if (timedOut) {
+      throw new StormApiError(
+        "STORM request timed out. Radar playback is unaffected.",
+        { code: "timeout" },
+      );
+    }
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw error;
+    }
+    throw new StormApiError(
+      "STORM data could not be reached. Radar playback is unaffected.",
+      { code: "network" },
+    );
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener("abort", abort);
   }
-  return (await response.json()) as T;
 }
 
 async function send<T>(
@@ -537,7 +650,8 @@ export function useStormLocationIntel(slug: string | null) {
     enabled: Boolean(slug),
     staleTime: 60_000,
     refetchInterval: 120_000,
-    retry: 1,
+    retry: stormRetry,
+    retryDelay: stormRetryDelay,
   });
 }
 
@@ -565,7 +679,8 @@ export function useStormPointIntel(selection: StormSelectionInput | null) {
     },
     enabled: latitude !== null && longitude !== null,
     staleTime: 300_000,
-    retry: 1,
+    retry: stormRetry,
+    retryDelay: stormRetryDelay,
   });
 }
 
@@ -580,7 +695,8 @@ export function useStormGeocode(query: string) {
       ),
     enabled: text.length >= 2,
     staleTime: 86_400_000,
-    retry: 1,
+    retry: stormRetry,
+    retryDelay: stormRetryDelay,
   });
 }
 

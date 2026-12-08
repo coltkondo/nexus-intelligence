@@ -85,7 +85,7 @@ The release candidate was exercised through a disposable, production-shaped Comp
 
 ## Deployment and rollback
 
-Use [DEPLOYMENT.md](DEPLOYMENT.md#production-upgrade-at-opthomelabnexus-intelligence) for the exact `/opt/homelab/nexus-intelligence` upgrade, backup, image-preservation, verification, downgrade, and restore commands. The procedure preserves the existing `.env` (or the existing `.env.production` if that is the installation's current protected file), project identity `nexus-intelligence`, named PostgreSQL volume, `127.0.0.1:8090`, and the existing Tailscale HTTPS listener on `8443`. It never requires database reinitialization and never uses `docker compose down -v`.
+Use [DEPLOYMENT.md](DEPLOYMENT.md#5-routine-feature-release) for the exact `/opt/homelab/nexus-intelligence` upgrade, backup, image-preservation, verification, downgrade, and restore commands. The procedure preserves the existing `.env` (or the existing `.env.production` if that is the installation's current protected file), project identity `nexus-intelligence`, named PostgreSQL volume, `127.0.0.1:8090`, and the existing Tailscale HTTPS listener on `8443`. It never requires database reinitialization and never uses `docker compose down -v`.
 
 ## Remaining decision
 

@@ -267,7 +267,7 @@ test("a forecast failure leaves radar playback intact", async ({ page }) => {
   );
   await tile;
   await expect(page.getByLabel("Storm radar workspace")).toContainText(
-    "Forecast and observation data are unavailable",
+    "Weather data is temporarily unavailable",
     { timeout: 20_000 },
   );
   await expect(page.getByText("NO FRAMES")).not.toBeVisible();

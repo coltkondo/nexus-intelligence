@@ -20,6 +20,7 @@ import {
   useStormPointIntel,
   useStormStations,
   useStormStatus,
+  StormApiError,
   type StormGeocodeItem,
   type StormLocation,
   type StormStation,
@@ -343,11 +344,23 @@ export default function Storm() {
   const intelPending = selectedLocation
     ? locationIntel.isPending
     : pointIntel.isPending;
+  const intelFetching = selectedLocation
+    ? locationIntel.isFetching
+    : pointIntel.isFetching;
   const intelError = selectedLocation ? locationIntel.error : pointIntel.error;
-  const selectedLoading = Boolean(selected) && intelPending;
+  // Keep successfully loaded data visible when a refresh fails. The error
+  // banner then identifies the data as the last successful snapshot.
+  const selectedLoading = Boolean(selected) && !intel && intelPending;
   const selectedError = intelError
-    ? "Forecast and observation data are unavailable for this point. Radar playback is unaffected."
+    ? intelError instanceof StormApiError
+      ? intelError.message
+      : "Forecast and observation data are unavailable for this point. Radar playback is unaffected."
     : null;
+  const intelStale = Boolean(intel && intelError);
+  const retryIntel = () => {
+    if (selectedLocation) void locationIntel.refetch();
+    else void pointIntel.refetch();
+  };
 
   useEffect(() => {
     store().setFrames(productFrames);
@@ -618,6 +631,9 @@ export default function Storm() {
       intel={intel}
       loading={selectedLoading}
       error={selectedError}
+      stale={intelStale}
+      retrying={intelFetching}
+      onRetry={retryIntel}
       locations={locations}
       onSelectLocation={selectLocation}
       onClose={() => store().set({ analysis: null })}
@@ -797,6 +813,9 @@ export default function Storm() {
                 intel={intel}
                 loading={selectedLoading}
                 error={selectedError}
+                stale={intelStale}
+                retrying={intelFetching}
+                onRetry={retryIntel}
                 onChoosePlace={choosePlace}
                 onSelectStation={chooseStation}
                 onOpenAnalysis={openAnalysisTab}
@@ -873,6 +892,9 @@ export default function Storm() {
               intel={intel}
               loading={selectedLoading}
               error={selectedError}
+              stale={intelStale}
+              retrying={intelFetching}
+              onRetry={retryIntel}
               onChoosePlace={choosePlace}
               onSelectStation={chooseStation}
               onOpenAnalysis={openAnalysisTab}
@@ -886,6 +908,9 @@ export default function Storm() {
             intel={intel}
             loading={selectedLoading}
             error={selectedError}
+            stale={intelStale}
+            retrying={intelFetching}
+            onRetry={retryIntel}
             locations={locations}
             onSelectLocation={selectLocation}
             onClose={() => setSheet(null)}

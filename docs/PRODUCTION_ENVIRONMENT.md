@@ -7,7 +7,7 @@ currently configured as described.
 
 Last reviewed: 2026-12-08.
 
-Related: [deployment runbook](DEPLOYMENT.md),
+Related: [production deployment guide](DEPLOYMENT.md), [quick deploy](QUICK_DEPLOY.md),
 [development workflow](DEVELOPMENT_WORKFLOW.md),
 [release handoff](RELEASE_HANDOFF.md),
 [production verification](PRODUCTION_VERIFICATION.md).
@@ -310,8 +310,9 @@ The following are **U** until the operator supplies evidence:
 
 ## 12. Related documents
 
-- [Deployment runbook](DEPLOYMENT.md) — authoritative install, upgrade, backup,
-  rollback and `/opt/homelab/nexus-intelligence` procedure.
+- [Production deployment guide](DEPLOYMENT.md) — authoritative install,
+  upgrade, backup, rollback and `/opt/homelab/nexus-intelligence` procedure;
+  [quick deploy](QUICK_DEPLOY.md) is the routine command card.
 - [Development workflow](DEVELOPMENT_WORKFLOW.md) — isolation, checks and
   production boundaries.
 - [Release handoff](RELEASE_HANDOFF.md) — the fourteen required release

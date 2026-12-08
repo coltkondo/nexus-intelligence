@@ -53,6 +53,7 @@ INTERVAL_PRODUCTS = {
     "grid": None,
 }
 STALE_MULTIPLIER = 3
+PROVIDER_RATE_CODES = {"rate_limited", "budget_exhausted", "cooldown", "busy"}
 
 
 class SourceNotice(BaseModel):
@@ -703,6 +704,17 @@ def _now(connection) -> datetime:
 
 def _settings(request: Request) -> Settings:
     return request.app.state.settings
+
+
+def _provider_http_error(error: Exception, detail: str) -> HTTPException:
+    code = str(getattr(error, "code", error))
+    if code in PROVIDER_RATE_CODES or code.startswith("http_429"):
+        return HTTPException(
+            status_code=429,
+            detail=f"{detail}: provider request limit reached",
+            headers={"Retry-After": "30"},
+        )
+    return HTTPException(status_code=503, detail=detail)
 
 
 def _stale_after(settings: Settings, product: str) -> timedelta:
@@ -2396,6 +2408,17 @@ def geocode(
             timeout=min(settings.storm_timeout_seconds, 8.0),
         )
     except intel.IntelUnavailable as error:
+        if error.code in {
+            "rate_limited",
+            "budget_exhausted",
+            "cooldown",
+            "busy",
+        } or error.code.startswith("http_429"):
+            raise HTTPException(
+                429,
+                "Geocoding is temporarily rate limited",
+                headers={"Retry-After": "30"},
+            ) from error
         raise HTTPException(503, "Geocoding unavailable") from error
     response.headers["Cache-Control"] = "private, max-age=3600"
     return GeocodeResponse(
@@ -2442,6 +2465,17 @@ def point_intel(
             timeout=min(settings.storm_timeout_seconds, 8.0),
         )
     except intel.IntelUnavailable as error:
+        if error.code in {
+            "rate_limited",
+            "budget_exhausted",
+            "cooldown",
+            "busy",
+        } or error.code.startswith("http_429"):
+            raise HTTPException(
+                429,
+                "Point forecast is temporarily rate limited",
+                headers={"Retry-After": "30"},
+            ) from error
         raise HTTPException(503, "Point forecast unavailable") from error
     with request.app.state.engine.connect() as connection:
         now = _now(connection)
@@ -2936,9 +2970,7 @@ def radar_tile(
                 timeout=_settings(request).storm_timeout_seconds,
             )
         except tiles.TileUnavailable as error:
-            raise HTTPException(
-                status_code=503, detail="Radar imagery unavailable"
-            ) from error
+            raise _provider_http_error(error, "Radar imagery unavailable") from error
     return Response(
         content=hit.body,
         media_type="image/png",
@@ -2977,9 +3009,8 @@ def atmosphere_field(
     try:
         return atmosphere.fetch_field(bbox, filters.quality, settings=settings)
     except atmosphere.AtmosphereUnavailable as error:
-        raise HTTPException(
-            status_code=503,
-            detail=f"Atmospheric field unavailable ({error.code})",
+        raise _provider_http_error(
+            error, f"Atmospheric field unavailable ({error.code})"
         ) from error
 
 
@@ -2989,7 +3020,10 @@ def atmosphere_satellite(request: Request) -> atmosphere.SatelliteResponse:
     settings = _settings(request)
     if not settings.storm_atmosphere_enabled:
         raise HTTPException(status_code=503, detail="Atmospheric layers are disabled")
-    return atmosphere.fetch_satellite(settings=settings)
+    try:
+        return atmosphere.fetch_satellite(settings=settings)
+    except atmosphere.AtmosphereUnavailable as error:
+        raise _provider_http_error(error, "Satellite metadata unavailable") from error
 
 
 @router.get(
@@ -3034,9 +3068,7 @@ def atmosphere_satellite_tile(
                 status_code=422,
                 detail="Satellite timestamp is outside the available window",
             ) from error
-        raise HTTPException(
-            status_code=503, detail="Satellite imagery unavailable"
-        ) from error
+        raise _provider_http_error(error, "Satellite imagery unavailable") from error
     return Response(
         content=hit.body,
         media_type="image/png",

@@ -30,6 +30,11 @@ from pydantic import BaseModel, ConfigDict
 from app.config import Settings
 from app.storm import tiles
 from app.storm.http import SyncFetchError, fetch_sync_bounded
+from app.storm.protection import (
+    ATMOSPHERE_GUARD,
+    SATELLITE_GUARD,
+    ProviderGuardError,
+)
 from app.storm.providers.base import NOTICES, ProviderNotice
 
 FORECAST_HOST = "api.open-meteo.com"
@@ -77,6 +82,8 @@ SAT_DISK_CACHE_MAX_BYTES = 128 * 1024 * 1024
 SAT_DISK_CACHE_MAX_FILES = 512
 SAT_DISK_CACHE_DIR = Path(tempfile.gettempdir()) / "nexus-atmosphere-satellite"
 SAT_DISK_CACHE_LOCK = threading.Lock()
+SATELLITE_KEY_LOCKS: dict[str, threading.Lock] = {}
+SATELLITE_KEY_LOCKS_LOCK = threading.Lock()
 SAT_HISTORY_DAYS = 7
 
 
@@ -874,19 +881,24 @@ def _fetch_field_json(
     active = client or httpx.Client(follow_redirects=False, trust_env=False)
     try:
         with FIELD_FETCH_SEMAPHORE:
-            result = fetch_sync_bounded(
-                active,
-                url,
-                timeout=settings.storm_timeout_seconds,
-                headers={
-                    "User-Agent": settings.storm_user_agent,
-                    "Accept": "application/json",
-                },
-                max_bytes=settings.storm_atmosphere_max_bytes,
-                allowed_hosts=frozenset({FORECAST_HOST}),
-                expected_content_type="application/json",
-            )
+            try:
+                with ATMOSPHERE_GUARD.slot():
+                    result = fetch_sync_bounded(
+                        active,
+                        url,
+                        timeout=settings.storm_timeout_seconds,
+                        headers={
+                            "User-Agent": settings.storm_user_agent,
+                            "Accept": "application/json",
+                        },
+                        max_bytes=settings.storm_atmosphere_max_bytes,
+                        allowed_hosts=frozenset({FORECAST_HOST}),
+                        expected_content_type="application/json",
+                    )
+            except ProviderGuardError as error:
+                raise AtmosphereUnavailable(error.code) from error
     except SyncFetchError as error:
+        ATMOSPHERE_GUARD.penalty(error)
         raise AtmosphereUnavailable(str(error)) from error
     finally:
         if owns_client:
@@ -994,19 +1006,23 @@ def _satellite_latest(definition: SatelliteDefinition, settings: Settings) -> da
     )
     try:
         with httpx.Client(follow_redirects=False, trust_env=False) as client:
-            result = fetch_sync_bounded(
-                client,
-                url,
-                timeout=settings.storm_timeout_seconds,
-                headers={
-                    "User-Agent": settings.storm_user_agent,
-                    "Accept": "image/png",
-                },
-                max_bytes=SAT_TILE_MAX_BYTES,
-                allowed_hosts=frozenset({SAT_HOST}),
-                expected_content_type="image/png",
-            )
+            with SATELLITE_GUARD.slot():
+                result = fetch_sync_bounded(
+                    client,
+                    url,
+                    timeout=settings.storm_timeout_seconds,
+                    headers={
+                        "User-Agent": settings.storm_user_agent,
+                        "Accept": "image/png",
+                    },
+                    max_bytes=SAT_TILE_MAX_BYTES,
+                    allowed_hosts=frozenset({SAT_HOST}),
+                    expected_content_type="image/png",
+                )
+    except ProviderGuardError as error:
+        raise AtmosphereUnavailable(error.code) from error
     except SyncFetchError as error:
+        SATELLITE_GUARD.penalty(error)
         raise AtmosphereUnavailable(str(error)) from error
     actual = _time(result.headers.get("layer-time-actual"))
     if actual is None:
@@ -1205,25 +1221,44 @@ def satellite_tile(
             SATELLITE_CACHE.put(key, hit)
     if hit is not None:
         return hit
-    url = satellite_tile_url(definition, frame_time, z, x, y)
+    with SATELLITE_KEY_LOCKS_LOCK:
+        lock = SATELLITE_KEY_LOCKS.setdefault(key, threading.Lock())
     try:
-        with SAT_TILE_SEMAPHORE:
-            with httpx.Client(follow_redirects=False, trust_env=False) as client:
-                fetched = fetch_sync_bounded(
-                    client,
-                    url,
-                    timeout=settings.storm_timeout_seconds,
-                    headers={
-                        "User-Agent": settings.storm_user_agent,
-                        "Accept": "image/png",
-                    },
-                    max_bytes=SAT_TILE_MAX_BYTES,
-                    allowed_hosts=frozenset({SAT_HOST}),
-                    expected_content_type="image/png",
-                )
-    except SyncFetchError as error:
-        raise AtmosphereUnavailable(str(error)) from error
-    result = tiles.CachedTile(fetched.body, "image/png", time.monotonic())
-    SATELLITE_CACHE.put(key, result)
-    _satellite_disk_put(key, fetched.body)
-    return result
+        with lock:
+            # Coalesce duplicate browser requests for the same immutable tile.
+            hit = SATELLITE_CACHE.get(key) or _satellite_disk_get(key)
+            if hit is not None:
+                SATELLITE_CACHE.put(key, hit)
+                return hit
+            url = satellite_tile_url(definition, frame_time, z, x, y)
+            try:
+                with SAT_TILE_SEMAPHORE:
+                    with httpx.Client(
+                        follow_redirects=False, trust_env=False
+                    ) as client:
+                        with SATELLITE_GUARD.slot():
+                            fetched = fetch_sync_bounded(
+                                client,
+                                url,
+                                timeout=settings.storm_timeout_seconds,
+                                headers={
+                                    "User-Agent": settings.storm_user_agent,
+                                    "Accept": "image/png",
+                                },
+                                max_bytes=SAT_TILE_MAX_BYTES,
+                                allowed_hosts=frozenset({SAT_HOST}),
+                                expected_content_type="image/png",
+                            )
+            except ProviderGuardError as error:
+                raise AtmosphereUnavailable(error.code) from error
+            except SyncFetchError as error:
+                SATELLITE_GUARD.penalty(error)
+                raise AtmosphereUnavailable(str(error)) from error
+            result = tiles.CachedTile(fetched.body, "image/png", time.monotonic())
+            SATELLITE_CACHE.put(key, result)
+            _satellite_disk_put(key, fetched.body)
+            return result
+    finally:
+        with SATELLITE_KEY_LOCKS_LOCK:
+            if SATELLITE_KEY_LOCKS.get(key) is lock:
+                SATELLITE_KEY_LOCKS.pop(key, None)

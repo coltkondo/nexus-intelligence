@@ -1,5 +1,14 @@
 # Phase 5H release readiness
 
+> **Phase 5H.1 correction (2026-12-08):** the test counts, rollback selection,
+> verification semantics and browser-suite split in this historical report were
+> corrected by the Phase 5H.1 audit. Use
+> [PHASE_5H1_CORRECTIVE_AUDIT.md](PHASE_5H1_CORRECTIVE_AUDIT.md) for the current
+> candidate status, and
+> [PHASE_5H_OPERATOR_HANDOFF.md](PHASE_5H_OPERATOR_HANDOFF.md) for the current
+> operator procedure. The earlier sections remain as the Phase 5H record and are
+> not a claim about Phase 5H.1.
+
 **Assessment date:** 2026-12-08
 **Scope:** release manifest and API/UI, safe deployment tooling, read-only
 diagnostics, failure-mode tests and operator handoff for ATLAS, SKYLINE, Airport

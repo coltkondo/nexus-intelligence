@@ -9,7 +9,7 @@ Last reviewed: 2026-12-08.
 Related: [production environment](PRODUCTION_ENVIRONMENT.md),
 [development workflow](DEVELOPMENT_WORKFLOW.md),
 [production verification](PRODUCTION_VERIFICATION.md),
-[deployment runbook](DEPLOYMENT.md).
+[production deployment guide](DEPLOYMENT.md) and [quick deploy](QUICK_DEPLOY.md).
 
 ## 1. Release identity
 
@@ -21,16 +21,19 @@ candidate, not a release.
 | Phase or change | Name and scope |
 | Date | UTC date of the handoff |
 | Branch | Branch containing the change |
-| Revision | Reviewed commit or tag |
-| Working tree | Clean for tracked files, or explicitly uncommitted |
+| Revision | Reviewed commit |
+| Release tag | Annotated tag pointing at the reviewed commit; never moved or reused |
+| Working tree | Clean for tracked and untracked files, or explicitly uncommitted |
 | Image identity | Backend and web image IDs or tags built from that revision |
 | Schema head | `alembic current` output |
 | Previous production revision | Revision and schema head before the upgrade |
 | Author | Person or session preparing the handoff |
 
-The deployment procedure refuses a dirty tracked checkout and records
-`git rev-parse HEAD`. Do not invent a revision. If the work is not committed,
-say so and treat deployment as blocked until a reviewed commit exists.
+The deployment preflight refuses a dirty tracked **or untracked** checkout and
+records `git rev-parse HEAD`. `preflight.sh` and `deploy.sh` accept
+`--expect-tag`; the tag must exist and point at `HEAD`. Do not invent a revision.
+If the work is not committed and tagged, say so and treat deployment as blocked
+until a reviewed release tag exists.
 
 ## 2. The fourteen required sections
 
@@ -150,7 +153,7 @@ Include:
 ### 3.10 Production deployment instructions
 
 Reuse the authoritative procedure in
-[`DEPLOYMENT.md`](DEPLOYMENT.md#production-upgrade-at-opthomelabnexus-intelligence).
+[`DEPLOYMENT.md`](DEPLOYMENT.md#5-routine-feature-release).
 Do not write a parallel procedure that omits its preflight, backup or volume
 checks. The handoff may summarize, but must point to the authoritative block.
 
@@ -276,7 +279,7 @@ Link each to a stage in
 
 ## 10. Production deployment instructions
 
-See DEPLOYMENT.md#production-upgrade-at-opthomelabnexus-intelligence.
+See DEPLOYMENT.md#5-routine-feature-release.
 
 ## 11. Production acceptance commands
 
@@ -347,7 +350,8 @@ operator-supplied evidence.
 - [Production environment](PRODUCTION_ENVIRONMENT.md)
 - [Development workflow](DEVELOPMENT_WORKFLOW.md)
 - [Production verification](PRODUCTION_VERIFICATION.md)
-- [Deployment runbook](DEPLOYMENT.md)
+- [Production deployment guide](DEPLOYMENT.md)
+- [Quick deploy](QUICK_DEPLOY.md)
 - [Phase 5G reconciliation](PHASE_5G_RECONCILIATION.md)
 - [Phase 5H operator handoff](PHASE_5H_OPERATOR_HANDOFF.md)
 - [Phase 5H release readiness](PHASE_5H_RELEASE_READINESS.md)

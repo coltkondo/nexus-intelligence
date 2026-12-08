@@ -29,6 +29,20 @@ def test_manifest_matches_alembic_head():
     assert re.fullmatch(r"\d+\.\d+\.\d+", payload["version"])
 
 
+def test_manifest_declares_a_check_for_each_verifiable_module():
+    payload = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    verification = payload["verification"]
+    names = {entry["name"] for entry in verification}
+    assert {"atlas", "skyline", "airports", "storm"} <= names
+    for entry in verification:
+        assert entry["kind"] in {
+            "source_state",
+            "collection_present",
+            "provider_states",
+        }
+        assert entry["path"].startswith("/api/")
+
+
 def test_manifest_environment_names_are_forwarded_by_compose():
     payload = json.loads(MANIFEST.read_text(encoding="utf-8"))
     compose = COMPOSE.read_text(encoding="utf-8")

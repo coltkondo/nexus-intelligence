@@ -10,7 +10,7 @@ Last reviewed: 2026-12-08.
 Related: [production environment](PRODUCTION_ENVIRONMENT.md),
 [development workflow](DEVELOPMENT_WORKFLOW.md),
 [release handoff](RELEASE_HANDOFF.md),
-[deployment runbook](DEPLOYMENT.md).
+[production deployment guide](DEPLOYMENT.md), [quick deploy](QUICK_DEPLOY.md).
 
 ## 1. Purpose
 
@@ -81,6 +81,14 @@ work around a preflight failure.
 
 ## 5. Verification stages
 
+**Diagnostics transfer:** FreeBuff runs in the development environment and
+cannot read production paths such as `/opt/homelab/nexus-intelligence` or
+`/var/backups/nexus-intelligence`. The operator must transfer reviewed,
+sanitized reports with an operator-controlled SSH/SCP path. See the transfer
+commands in
+[PHASE_5H_OPERATOR_HANDOFF.md](PHASE_5H_OPERATOR_HANDOFF.md#5-collect-and-transfer-diagnostics).
+Sanitization is best-effort; inspect before sharing.
+
 Run from the existing checkout:
 
 ```bash
@@ -97,15 +105,20 @@ If the installation's protected file has a different existing name, point
 
 ```bash
 git rev-parse HEAD
-git status --porcelain --untracked-files=no
+git status --porcelain --untracked-files=all
 docker image inspect nexus-intelligence-backend:0.1.0 --format '{{.Id}}'
 docker image inspect nexus-intelligence-web:0.1.0 --format '{{.Id}}'
+docker image inspect nexus-intelligence-backend:0.1.0 \
+  --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}'
+docker image inspect nexus-intelligence-web:0.1.0 \
+  --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}'
 ./scripts/preflight.sh
 curl -fsS http://127.0.0.1:8090/api/release
 ```
 
-Expected: a clean tracked tree, the intended revision, image IDs matching the
-handoff, all preflight `PASS` lines, and a release response whose version,
+Expected: a clean tracked **and untracked** tree, the intended revision, image
+IDs matching the handoff, both image revision labels equal to the intended
+commit, all preflight `PASS` lines, and a release response whose version,
 migration, commit and `source=image` match the handoff. Preflight may print an
 upgrade path for a supported older migration. Record the release JSON without
 environment values.
@@ -125,7 +138,7 @@ docker version --format '{{.Server.Version}}'
 docker compose version
 timedatectl
 
-python3 scripts/check_production_env.py "$ENV_FILE"
+python3 scripts/check_production_env.py "$ENV_FILE" --require-activation
 docker compose --env-file "$ENV_FILE" -f compose.yaml config --quiet
 docker compose --env-file "$ENV_FILE" -f compose.yaml ps
 test "$(docker compose --env-file "$ENV_FILE" -f compose.yaml port web 8080)" = "127.0.0.1:8090"
@@ -136,7 +149,8 @@ docker compose --env-file "$ENV_FILE" -f compose.yaml exec -T db sh -c 'PGPASSWO
 
 Expected:
 
-- `check_production_env.py` exits 0 without printing values;
+- `check_production_env.py --require-activation` exits 0 without printing
+  values, and reports any collector flag that is absent or disabled;
 - Compose rendering is silent;
 - the web port is exactly `127.0.0.1:8090`;
 - the named volume exists;
@@ -164,9 +178,15 @@ Expected:
 - `No new upgrade operations detected`;
 - readiness returns `{"status":"ready"}`;
 - the worker check reports a fresh heartbeat;
+- `verify.sh` prints a verified `deployment`/`infrastructure` section and a
+  separate `live_data` status (`fresh`, `pending`, `degraded` or `unavailable`);
 - no traceback or repeated provider failure in the logs.
 
-A version other than the release head is a stop condition.
+A version other than the release head is a stop condition. A provider that has
+not completed its first collection is **pending**, not a failed deployment. Do
+not restart the stack or repeatedly query the provider to force it fresh. Live
+data is fully activated only after a successful post-deployment collection; a
+healthy `/api/health` response does not prove that.
 
 ### V3 — ATLAS / USGS
 
@@ -374,7 +394,7 @@ origin is not acceptable without an authenticating proxy.
 ### V11 — Backup, restore and rollback readiness
 
 Follow the backup block in
-[`DEPLOYMENT.md`](DEPLOYMENT.md#production-upgrade-at-opthomelabnexus-intelligence).
+[`DEPLOYMENT.md`](DEPLOYMENT.md#5-routine-feature-release).
 
 ```bash
 install -d -m 700 /var/backups/nexus-intelligence
@@ -493,8 +513,8 @@ verification.
 
 | Item | Class | Status | Source |
 | --- | --- | --- | --- |
-| Local backend, frontend and browser suites | Verified development fact | Pass | `PROGRESS.md`; Phase 5H **295 backend, 114 frontend**; Playwright **58 passed, 2 provider-dependent failures** |
-| Phase 5H release manifest, API/UI and deployment tooling | Verified development fact | Pass locally | 18 release-tool cases, Docker builds, Compose render, isolated migration check; production execution not run |
+| Local backend, frontend and browser suites | Verified development fact | Pass | Phase 5H.1 **317 backend passed, 1 skipped**, **117 frontend passed**, **6 deterministic browser tests passed**, and **60 live smoke tests passed** separately; see the corrective audit |
+| Phase 5H release manifest, API/UI and deployment tooling | Verified development fact | Pass locally | 30 release-tool cases, Docker builds with revision labels, Compose render, isolated migration/check and restore rehearsal; production execution not run |
 | Isolated CPU-only Compose and migration | Verified development fact | Pass | Phase 5G report |
 | Live USGS, adsb.lol, AWC, NWS, Open-Meteo, nowCOAST, IEM and GIBS paths | Verified development fact | Pass on the development host | `PROGRESS.md` (ATLAS, SKYLINE and airport phases) and the Phase 5G report |
 | Production deployment and host health | Unknown | Not run | No development access |
@@ -549,6 +569,7 @@ local test baseline.
 - [Production environment](PRODUCTION_ENVIRONMENT.md)
 - [Development workflow](DEVELOPMENT_WORKFLOW.md)
 - [Release handoff](RELEASE_HANDOFF.md)
-- [Deployment runbook](DEPLOYMENT.md)
+- [Production deployment guide](DEPLOYMENT.md)
+- [Quick deploy](QUICK_DEPLOY.md)
 - [Phase 5G reconciliation](PHASE_5G_RECONCILIATION.md)
 - [Progress](PROGRESS.md)
