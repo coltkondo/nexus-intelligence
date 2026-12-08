@@ -1,34 +1,16 @@
-import math
-from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, HTTPException, Path, Query, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import Connection, func, or_, select, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import func, or_, select
 
+from app.api_queries import Database, GeoJSONResponse, bounds, intersects_bounds
 from app.collectors.usgs import USGS_ORIGIN, USGS_SOURCE
 from app.models import CollectionState, Earthquake
 
 router = APIRouter(prefix="/api/earthquakes", tags=["ATLAS earthquakes"])
 events = Earthquake.__table__
-
-
-def bounds(value: str) -> tuple[float, float, float, float]:
-    try:
-        west, south, east, north = (float(item) for item in value.split(","))
-    except ValueError as error:
-        raise ValueError("bbox must be west,south,east,north") from error
-    if not all(map(math.isfinite, (west, south, east, north))) or not (
-        -180 <= west <= 180
-        and -180 <= east <= 180
-        and west != east
-        and -90 <= south < north <= 90
-    ):
-        raise ValueError("bbox must have valid longitude and increasing latitude edges")
-    return west, south, east, north
 
 
 class Filters(BaseModel):
@@ -155,10 +137,6 @@ class FeatureCollection(BaseModel):
     window: Window
 
 
-class GeoJSONResponse(JSONResponse):
-    media_type = "application/geo+json"
-
-
 class Summary(BaseModel):
     window: Window
     total: int
@@ -191,22 +169,6 @@ class SourceStatus(BaseModel):
     last_retained_at: datetime | None
 
 
-def get_connection(request: Request) -> Iterator[Connection]:
-    try:
-        with request.app.state.engine.connect().execution_options(
-            isolation_level="REPEATABLE READ"
-        ) as connection:
-            with connection.begin():
-                connection.execute(text("SET TRANSACTION READ ONLY"))
-                connection.execute(text("SET LOCAL statement_timeout = '5s'"))
-                yield connection
-    except SQLAlchemyError as error:
-        raise HTTPException(503, "Earthquake storage is unavailable") from error
-
-
-Database = Annotated[Connection, Depends(get_connection)]
-
-
 def predicates(filters: Filters, window: Window):
     result = [events.c.occurred_at >= window.start, events.c.occurred_at < window.end]
     for column, minimum, maximum in (
@@ -218,19 +180,7 @@ def predicates(filters: Filters, window: Window):
         if maximum is not None:
             result.append(column <= maximum)
     if filters.bbox:
-        west, south, east, north = bounds(filters.bbox)
-        boxes = [(west, east)] if west < east else [(west, 180), (-180, east)]
-        result.append(
-            or_(
-                *(
-                    func.ST_Intersects(
-                        events.c.location,
-                        func.ST_MakeEnvelope(left, south, right, north, 4326),
-                    )
-                    for left, right in boxes
-                )
-            )
-        )
+        result.append(intersects_bounds(events.c.location, filters.bbox))
     if filters.q and (search := filters.q.strip()):
         result.append(
             or_(

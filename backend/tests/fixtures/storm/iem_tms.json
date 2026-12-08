@@ -1,0 +1,15 @@
+{
+  "services": [
+    {
+      "id": "ridge_uscomp_n0q",
+      "layername": "ridge::USCOMP-N0Q-202612071630",
+      "utc_valid": "2026-12-07T16:30:00Z"
+    },
+    {
+      "id": "ridge_uscomp_n0r",
+      "layername": "ridge::USCOMP-N0R-202612071630",
+      "utc_valid": "2026-12-07T16:30:00Z"
+    }
+  ],
+  "generated_at": "2026-12-07T16:38:22Z"
+}

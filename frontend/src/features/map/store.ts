@@ -12,9 +12,10 @@ interface CameraPosition {
   latitude: number;
   zoom: number;
 }
+type CameraBounds = [number, number, number, number];
 type CameraRequest =
   | { type: "preset"; preset: Preset }
-  | { type: "focus"; item: MapItem }
+  | { type: "focus"; item: MapItem; zoom?: number }
   | { type: "zoom"; direction: 1 | -1 };
 export type Panel = "sidebar" | "inspector" | "stream";
 export type Layer = "grid" | "places" | "events" | "earthquakes";
@@ -35,6 +36,7 @@ interface Workspace {
   basemap: Basemap;
   mapStatus: MapStatus;
   position: CameraPosition | null;
+  bounds: CameraBounds | null;
   cameraRequest: CameraRequest | null;
   retryVersion: number;
   selection: MapItem | null;
@@ -43,8 +45,9 @@ interface Workspace {
   wallboard: boolean;
   choosePreset: (preset: Preset) => void;
   setPosition: (position: CameraPosition | null) => void;
+  setBounds: (bounds: CameraBounds) => void;
   zoom: (direction: 1 | -1) => void;
-  focusItem: (item: MapItem) => void;
+  focusItem: (item: MapItem, zoom?: number) => void;
   selectItem: (item: MapItem | null) => void;
   togglePanel: (panel: Panel) => void;
   toggleLayer: (layer: Layer) => void;
@@ -65,6 +68,7 @@ export const useWorkspace = create<Workspace>()(
       basemap: "online",
       mapStatus: "loading",
       position: null,
+      bounds: null,
       cameraRequest: null,
       retryVersion: 0,
       selection: null,
@@ -74,15 +78,27 @@ export const useWorkspace = create<Workspace>()(
       choosePreset: (preset) =>
         set({ preset, cameraRequest: { type: "preset", preset } }),
       setPosition: (position) => set({ position }),
+      setBounds: (bounds) =>
+        set((state) => {
+          const previous = state.bounds;
+          if (
+            previous &&
+            previous.every(
+              (value, index) => Math.abs(value - bounds[index]) < 0.02,
+            )
+          )
+            return state;
+          return { bounds };
+        }),
       zoom: (direction) => set({ cameraRequest: { type: "zoom", direction } }),
-      focusItem: (item) =>
+      focusItem: (item, zoom) =>
         set((state) => ({
           selection: item,
           layers: {
             ...state.layers,
             [itemLayer(item)]: true,
           },
-          cameraRequest: { type: "focus", item },
+          cameraRequest: { type: "focus", item, zoom },
         })),
       selectItem: (item) => set({ selection: item }),
       togglePanel: (panel) =>

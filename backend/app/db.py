@@ -10,12 +10,14 @@ from app.config import Settings
 SCHEMA = "nexus"
 
 
-def make_engine(settings: Settings) -> Engine:
+def make_engine(
+    settings: Settings, *, pool_size: int = 3, max_overflow: int = 1
+) -> Engine:
     return create_engine(
         settings.database_url,
         pool_pre_ping=True,
-        pool_size=3,
-        max_overflow=1,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
         pool_timeout=2,
         connect_args={"connect_timeout": 3},
         hide_parameters=True,

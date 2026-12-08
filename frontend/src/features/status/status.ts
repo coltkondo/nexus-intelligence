@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { readSystemStatus } from "./api";
+import { readRelease, readSystemStatus } from "./api";
 
 function subscribe(listener: () => void) {
   window.addEventListener("online", listener);
@@ -9,6 +9,15 @@ function subscribe(listener: () => void) {
     window.removeEventListener("online", listener);
     window.removeEventListener("offline", listener);
   };
+}
+
+export function useRelease() {
+  return useQuery({
+    queryKey: ["release"],
+    queryFn: ({ signal }) => readRelease(signal),
+    staleTime: Infinity,
+    retry: false,
+  });
 }
 
 export function useSystemStatus() {

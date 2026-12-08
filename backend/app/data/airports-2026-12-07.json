@@ -1,0 +1,491 @@
+{
+ "dataset": {
+  "source": "OurAirports",
+  "source_url": "https://ourairports.com/data/",
+  "dictionary_url": "https://ourairports.com/help/data-dictionary.html",
+  "license": "Public Domain",
+  "retrieved_at": "2026-12-07T18:30:51Z",
+  "version": "ourairports-2026-11-26+9cd57b5d5553",
+  "airports_sha256": "9cd57b5d5553a332a43d44e69eb2f0c893c64cc8a0d19c8391b912c5d4783f39",
+  "runways_sha256": "1978bbf25835dda126fb8e33869b6755514bdb07f7949a209004ba79007dfcf6",
+  "airport_count": 4,
+  "runway_count": 16,
+  "timezone_note": "IANA zones curated for these airports; OurAirports does not publish a timezone field."
+ },
+ "airports": [
+  {
+   "icao": "KDCA",
+   "iata": "DCA",
+   "name": "Ronald Reagan Washington National Airport",
+   "municipality": "Washington",
+   "iso_country": "US",
+   "country": "United States",
+   "iso_region": "US-DC",
+   "latitude": 38.8521,
+   "longitude": -77.037697,
+   "elevation_m": 4.6,
+   "airport_type": "large_airport",
+   "timezone": "America/New_York",
+   "scheduled_service": true,
+   "home_link": "http://www.flyreagan.com/dca/reagan-national-airport",
+   "wikipedia_link": "https://en.wikipedia.org/wiki/Ronald_Reagan_Washington_National_Airport",
+   "source_id": "3483"
+  },
+  {
+   "icao": "KIAD",
+   "iata": "IAD",
+   "name": "Washington Dulles International Airport",
+   "municipality": "Dulles",
+   "iso_country": "US",
+   "country": "United States",
+   "iso_region": "US-VA",
+   "latitude": 38.9445,
+   "longitude": -77.455803,
+   "elevation_m": 95.1,
+   "airport_type": "large_airport",
+   "timezone": "America/New_York",
+   "scheduled_service": true,
+   "home_link": "http://www.mwaa.com/dulles/",
+   "wikipedia_link": "https://en.wikipedia.org/wiki/Washington_Dulles_International_Airport",
+   "source_id": "3602"
+  },
+  {
+   "icao": "KBWI",
+   "iata": "BWI",
+   "name": "Baltimore/Washington International Thurgood Marshall Airport",
+   "municipality": "Baltimore",
+   "iso_country": "US",
+   "country": "United States",
+   "iso_region": "US-MD",
+   "latitude": 39.1754,
+   "longitude": -76.668297,
+   "elevation_m": 44.5,
+   "airport_type": "large_airport",
+   "timezone": "America/New_York",
+   "scheduled_service": true,
+   "home_link": "https://www.bwiairport.com/",
+   "wikipedia_link": "https://en.wikipedia.org/wiki/Baltimore/Washington_International_Airport",
+   "source_id": "3435"
+  },
+  {
+   "icao": "KATL",
+   "iata": "ATL",
+   "name": "Hartsfield Jackson Atlanta International Airport",
+   "municipality": "Atlanta",
+   "iso_country": "US",
+   "country": "United States",
+   "iso_region": "US-GA",
+   "latitude": 33.6367,
+   "longitude": -84.428101,
+   "elevation_m": 312.7,
+   "airport_type": "large_airport",
+   "timezone": "America/New_York",
+   "scheduled_service": true,
+   "home_link": "https://www.atl.com",
+   "wikipedia_link": "https://en.wikipedia.org/wiki/Hartsfield\u2013Jackson_Atlanta_International_Airport",
+   "source_id": "3384"
+  }
+ ],
+ "runways": [
+  {
+   "source_id": "243550",
+   "airport_icao": "KATL",
+   "length_m": 3047.7,
+   "width_m": 45.7,
+   "surface": "CON",
+   "lighted": true,
+   "closed": false,
+   "le": {
+    "ident": "08R",
+    "latitude": 33.64680099,
+    "longitude": -84.43840027,
+    "elevation_m": 312.1,
+    "heading_true_deg": 90.0,
+    "displaced_threshold_m": null
+   },
+   "he": {
+    "ident": "26L",
+    "latitude": 33.64680099,
+    "longitude": -84.40550232,
+    "elevation_m": 303.3,
+    "heading_true_deg": 270.0,
+    "displaced_threshold_m": null
+   }
+  },
+  {
+   "source_id": "243551",
+   "airport_icao": "KATL",
+   "length_m": 2743.2,
+   "width_m": 45.7,
+   "surface": "CON",
+   "lighted": true,
+   "closed": false,
+   "le": {
+    "ident": "08L",
+    "latitude": 33.64950180053711,
+    "longitude": -84.43900299072266,
+    "elevation_m": 309.4,
+    "heading_true_deg": 90.0,
+    "displaced_threshold_m": null
+   },
+   "he": {
+    "ident": "26R",
+    "latitude": 33.64950180053711,
+    "longitude": -84.40950012207031,
+    "elevation_m": 301.8,
+    "heading_true_deg": 270.0,
+    "displaced_threshold_m": null
+   }
+  },
+  {
+   "source_id": "243552",
+   "airport_icao": "KATL",
+   "length_m": 2743.2,
+   "width_m": 45.7,
+   "surface": "CON",
+   "lighted": true,
+   "closed": false,
+   "le": {
+    "ident": "09R",
+    "latitude": 33.63180161,
+    "longitude": -84.44799805,
+    "elevation_m": 312.7,
+    "heading_true_deg": 90.0,
+    "displaced_threshold_m": null
+   },
+   "he": {
+    "ident": "27L",
+    "latitude": 33.63180161,
+    "longitude": -84.41840363,
+    "elevation_m": 300.2,
+    "heading_true_deg": 270.0,
+    "displaced_threshold_m": null
+   }
+  },
+  {
+   "source_id": "243553",
+   "airport_icao": "KATL",
+   "length_m": 3776.5,
+   "width_m": 45.7,
+   "surface": "CON",
+   "lighted": true,
+   "closed": false,
+   "le": {
+    "ident": "09L",
+    "latitude": 33.634701,
+    "longitude": -84.447998,
+    "elevation_m": 310.6,
+    "heading_true_deg": 90.0,
+    "displaced_threshold_m": null
+   },
+   "he": {
+    "ident": "27R",
+    "latitude": 33.634703,
+    "longitude": -84.407266,
+    "elevation_m": 298.1,
+    "heading_true_deg": 270.0,
+    "displaced_threshold_m": 152.4
+   }
+  },
+  {
+   "source_id": "243554",
+   "airport_icao": "KATL",
+   "length_m": 2743.2,
+   "width_m": 45.7,
+   "surface": "CON",
+   "lighted": true,
+   "closed": false,
+   "le": {
+    "ident": "10",
+    "latitude": 33.62030029296875,
+    "longitude": -84.4478988647461,
+    "elevation_m": 304.8,
+    "heading_true_deg": 90.0,
+    "displaced_threshold_m": null
+   },
+   "he": {
+    "ident": "28",
+    "latitude": 33.62030029296875,
+    "longitude": -84.41829681396484,
+    "elevation_m": 304.2,
+    "heading_true_deg": 270.0,
+    "displaced_threshold_m": null
+   }
+  },
+  {
+   "source_id": "245650",
+   "airport_icao": "KBWI",
+   "length_m": 1828.8,
+   "width_m": 45.7,
+   "surface": "ASP",
+   "lighted": true,
+   "closed": true,
+   "le": {
+    "ident": "04",
+    "latitude": 39.166901,
+    "longitude": -76.671402,
+    "elevation_m": 44.5,
+    "heading_true_deg": 33.0,
+    "displaced_threshold_m": null
+   },
+   "he": {
+    "ident": "22",
+    "latitude": 39.180698,
+    "longitude": -76.659798,
+    "elevation_m": 42.1,
+    "heading_true_deg": 213.0,
+    "displaced_threshold_m": null
+   }
+  },
+  {
+   "source_id": "245651",
+   "airport_icao": "KBWI",
+   "length_m": 3201.3,
+   "width_m": 45.7,
+   "surface": "ASP",
+   "lighted": true,
+   "closed": false,
+   "le": {
+    "ident": "10",
+    "latitude": 39.17470169,
+    "longitude": -76.68959808,
+    "elevation_m": 43.0,
+    "heading_true_deg": 94.2,
+    "displaced_threshold_m": 167.6
+   },
+   "he": {
+    "ident": "28",
+    "latitude": 39.17259979,
+    "longitude": -76.65270233,
+    "elevation_m": 39.3,
+    "heading_true_deg": 274.2,
+    "displaced_threshold_m": null
+   }
+  },
+  {
+   "source_id": "245652",
+   "airport_icao": "KBWI",
+   "length_m": 2895.9,
+   "width_m": 45.7,
+   "surface": "ASP",
+   "lighted": true,
+   "closed": false,
+   "le": {
+    "ident": "15R",
+    "latitude": 39.18539810180664,
+    "longitude": -76.68199920654297,
+    "elevation_m": 42.4,
+    "heading_true_deg": 144.2,
+    "displaced_threshold_m": null
+   },
+   "he": {
+    "ident": "33L",
+    "latitude": 39.16419982910156,
+    "longitude": -76.66239929199219,
+    "elevation_m": 39.3,
+    "heading_true_deg": 324.2,
+    "displaced_threshold_m": null
+   }
+  },
+  {
+   "source_id": "245653",
+   "airport_icao": "KBWI",
+   "length_m": 1524.0,
+   "width_m": 30.5,
+   "surface": "ASP",
+   "lighted": true,
+   "closed": false,
+   "le": {
+    "ident": "15L",
+    "latitude": 39.187400817871094,
+    "longitude": -76.66349792480469,
+    "elevation_m": 43.3,
+    "heading_true_deg": 144.2,
+    "displaced_threshold_m": null
+   },
+   "he": {
+    "ident": "33R",
+    "latitude": 39.17620086669922,
+    "longitude": -76.6531982421875,
+    "elevation_m": 34.7,
+    "heading_true_deg": 324.2,
+    "displaced_threshold_m": null
+   }
+  },
+  {
+   "source_id": "241380",
+   "airport_icao": "KDCA",
+   "length_m": 2185.1,
+   "width_m": 45.7,
+   "surface": "ASP",
+   "lighted": true,
+   "closed": false,
+   "le": {
+    "ident": "01",
+    "latitude": 38.841568,
+    "longitude": -77.036748,
+    "elevation_m": 3.7,
+    "heading_true_deg": 356.0,
+    "displaced_threshold_m": null
+   },
+   "he": {
+    "ident": "19",
+    "latitude": 38.861198,
+    "longitude": -77.038696,
+    "elevation_m": 4.0,
+    "heading_true_deg": 176.0,
+    "displaced_threshold_m": null
+   }
+  },
+  {
+   "source_id": "241381",
+   "airport_icao": "KDCA",
+   "length_m": 1524.0,
+   "width_m": 45.7,
+   "surface": "ASP",
+   "lighted": true,
+   "closed": false,
+   "le": {
+    "ident": "04",
+    "latitude": 38.841126,
+    "longitude": -77.041455,
+    "elevation_m": 4.0,
+    "heading_true_deg": 26.0,
+    "displaced_threshold_m": 61.0
+   },
+   "he": {
+    "ident": "22",
+    "latitude": 38.853511,
+    "longitude": -77.033881,
+    "elevation_m": 3.4,
+    "heading_true_deg": 206.0,
+    "displaced_threshold_m": null
+   }
+  },
+  {
+   "source_id": "241382",
+   "airport_icao": "KDCA",
+   "length_m": 1586.2,
+   "width_m": 45.7,
+   "surface": "ASP",
+   "lighted": true,
+   "closed": false,
+   "le": {
+    "ident": "15",
+    "latitude": 38.861161,
+    "longitude": -77.043297,
+    "elevation_m": 4.6,
+    "heading_true_deg": 143.0,
+    "displaced_threshold_m": null
+   },
+   "he": {
+    "ident": "33",
+    "latitude": 38.849804,
+    "longitude": -77.032209,
+    "elevation_m": 3.4,
+    "heading_true_deg": 323.0,
+    "displaced_threshold_m": null
+   }
+  },
+  {
+   "source_id": "243967",
+   "airport_icao": "KIAD",
+   "length_m": 3505.2,
+   "width_m": 45.7,
+   "surface": "CON",
+   "lighted": true,
+   "closed": false,
+   "le": {
+    "ident": "01R",
+    "latitude": 38.92380142211914,
+    "longitude": -77.4364013671875,
+    "elevation_m": 95.1,
+    "heading_true_deg": 0.7,
+    "displaced_threshold_m": null
+   },
+   "he": {
+    "ident": "19L",
+    "latitude": 38.955299377441406,
+    "longitude": -77.43599700927734,
+    "elevation_m": 89.3,
+    "heading_true_deg": 180.7,
+    "displaced_threshold_m": null
+   }
+  },
+  {
+   "source_id": "243968",
+   "airport_icao": "KIAD",
+   "length_m": 2865.1,
+   "width_m": 45.7,
+   "surface": "CON",
+   "lighted": true,
+   "closed": false,
+   "le": {
+    "ident": "01L",
+    "latitude": 38.945,
+    "longitude": -77.47482,
+    "elevation_m": 87.2,
+    "heading_true_deg": 1.0,
+    "displaced_threshold_m": null
+   },
+   "he": {
+    "ident": "19R",
+    "latitude": 38.97078,
+    "longitude": -77.47445,
+    "elevation_m": 82.0,
+    "heading_true_deg": 181.0,
+    "displaced_threshold_m": null
+   }
+  },
+  {
+   "source_id": "243969",
+   "airport_icao": "KIAD",
+   "length_m": 3200.7,
+   "width_m": 45.7,
+   "surface": "CON",
+   "lighted": true,
+   "closed": false,
+   "le": {
+    "ident": "12",
+    "latitude": 38.94380187988281,
+    "longitude": -77.49040222167969,
+    "elevation_m": 94.5,
+    "heading_true_deg": 110.6,
+    "displaced_threshold_m": null
+   },
+   "he": {
+    "ident": "30",
+    "latitude": 38.93360137939453,
+    "longitude": -77.45590209960938,
+    "elevation_m": 87.8,
+    "heading_true_deg": 290.6,
+    "displaced_threshold_m": null
+   }
+  },
+  {
+   "source_id": "250849",
+   "airport_icao": "KIAD",
+   "length_m": 3505.2,
+   "width_m": 45.7,
+   "surface": "CONC-G",
+   "lighted": true,
+   "closed": false,
+   "le": {
+    "ident": "01C",
+    "latitude": 38.93909836,
+    "longitude": -77.45980072,
+    "elevation_m": 87.2,
+    "heading_true_deg": 1.0,
+    "displaced_threshold_m": null
+   },
+   "he": {
+    "ident": "19C",
+    "latitude": 38.97060013,
+    "longitude": -77.45929718,
+    "elevation_m": 82.0,
+    "heading_true_deg": 181.0,
+    "displaced_threshold_m": null
+   }
+  }
+ ]
+}

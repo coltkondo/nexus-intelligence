@@ -53,6 +53,19 @@ async def test_readiness_is_unavailable_for_a_schema_mismatch(client, monkeypatc
     assert response.json() == {"status": "unavailable"}
 
 
+async def test_release_exposes_non_sensitive_manifest(client):
+    response = await client.get("/api/release")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    payload = response.json()
+    assert payload["version"] == "0.1.0"
+    assert payload["migration"] == "0008_storm_alert_intelligence"
+    assert "ATLAS" in payload["modules"]
+    assert "0007_storm_saved_locations" in payload["upgrade_from"]
+    assert "NEXUS_DB_APP_PASSWORD" in payload["required_env"]
+    assert payload["known_limitations"]
+
+
 async def test_readiness_redacts_database_errors(client, monkeypatch, caplog):
     monkeypatch.setattr(
         api, "database_ready", Mock(side_effect=SQLAlchemyError("private detail"))

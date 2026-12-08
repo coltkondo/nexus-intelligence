@@ -1,0 +1,25 @@
+{
+  "type": "Feature",
+  "geometry": { "type": "Point", "coordinates": [-77.0375, 38.8521] },
+  "properties": {
+    "@id": "https://api.weather.gov/stations/KDCA/observations/2026-12-07T21:52:00+00:00",
+    "timestamp": "2026-12-07T21:52:00+00:00",
+    "textDescription": "Fair",
+    "icon": "https://api.weather.gov/icons/land/night/few?size=medium",
+    "presentWeather": [],
+    "temperature": { "unitCode": "wmoUnit:degC", "value": 7.8, "qualityControl": "V" },
+    "dewpoint": { "unitCode": "wmoUnit:degC", "value": null, "qualityControl": "V" },
+    "windDirection": { "unitCode": "wmoUnit:degree_(angle)", "value": 320 },
+    "windSpeed": { "unitCode": "wmoUnit:km_h-1", "value": 11 },
+    "windGust": { "unitCode": "wmoUnit:km_h-1", "value": null },
+    "barometricPressure": { "unitCode": "wmoUnit:Pa", "value": 101820 },
+    "seaLevelPressure": { "unitCode": "wmoUnit:Pa", "value": 101950 },
+    "visibility": { "unitCode": "wmoUnit:m", "value": 16090 },
+    "relativeHumidity": { "unitCode": "wmoUnit:percent", "value": 55 },
+    "windChill": { "unitCode": "wmoUnit:degC", "value": 5.6 },
+    "heatIndex": { "unitCode": "wmoUnit:degC", "value": null },
+    "cloudLayers": [
+      { "base": { "unitCode": "wmoUnit:m", "value": 1460 }, "amount": "BKN" }
+    ]
+  }
+}

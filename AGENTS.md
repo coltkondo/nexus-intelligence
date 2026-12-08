@@ -8,3 +8,11 @@
 - Update `frontend/package-lock.json` and `backend/uv.lock` with dependency changes. Run the affected checks from `README.md` and record executed verification in `docs/PROGRESS.md`.
 - Update the appropriate architecture, source, deployment, and decision documentation when behavior changes.
 - Verify changes on an isolated local Compose project. A deployment or change to the homelab requires an explicit request.
+
+## Production context
+
+- Read `docs/PRODUCTION_ENVIRONMENT.md` and `docs/DEVELOPMENT_WORKFLOW.md` before planning or verifying work. Production is a separate private homelab; this checkout has no production access, credentials or telemetry.
+- Treat passing local tests as development evidence only. Do not claim a production command ran without operator-supplied output. Use `docs/PRODUCTION_VERIFICATION.md` for operator checks and evidence records.
+- Every completed phase supplies the fourteen-section handoff in `docs/RELEASE_HANDOFF.md` and records executed local verification in `docs/PROGRESS.md`.
+- Preserve the documented constraints: CPU-only, bounded memory/disk/caches, provider budgets, loopback-only ports, private network, no paid services and no runtime dependency on the operator's desktop.
+- Deployment, commit, push, image publication and homelab changes require an explicit request. Never create, read or copy production secrets or the protected environment file.

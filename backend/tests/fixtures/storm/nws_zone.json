@@ -1,0 +1,22 @@
+{
+  "id": "https://api.weather.gov/zones/county/DC001",
+  "type": "Feature",
+  "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+      [
+        [-77.12, 38.79],
+        [-76.9, 38.79],
+        [-76.9, 39.0],
+        [-77.12, 39.0],
+        [-77.12, 38.79]
+      ]
+    ]
+  },
+  "properties": {
+    "name": "District of Columbia",
+    "state": "DC",
+    "forecastOffice": "https://api.weather.gov/offices/LWX",
+    "timeZone": "America/New_York"
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "properties": {
+    "updateTime": "2026-12-07T21:00:00+00:00",
+    "forecastGenerator": "BaselineForecastGenerator",
+    "units": "us",
+    "periods": [
+      {
+        "number": 1,
+        "name": "This Afternoon",
+        "startTime": "2026-12-07T17:00:00-05:00",
+        "endTime": "2026-12-07T18:00:00-05:00",
+        "isDaytime": true,
+        "temperature": 48,
+        "temperatureUnit": "F",
+        "probabilityOfPrecipitation": { "unitCode": "wmoUnit:percent", "value": 10 },
+        "dewpoint": { "unitCode": "wmoUnit:degC", "value": 2.0 },
+        "relativeHumidity": { "unitCode": "wmoUnit:percent", "value": 55 },
+        "windSpeed": "5 to 9 mph",
+        "windDirection": "NW",
+        "shortForecast": "Partly Sunny",
+        "icon": "https://api.weather.gov/icons/land/day/sct?size=small"
+      },
+      {
+        "number": 2,
+        "name": "This Evening",
+        "startTime": "2026-12-07T18:00:00-05:00",
+        "endTime": "2026-12-07T19:00:00-05:00",
+        "isDaytime": false,
+        "temperature": 44,
+        "temperatureUnit": "F",
+        "probabilityOfPrecipitation": { "unitCode": "wmoUnit:percent", "value": 20 },
+        "dewpoint": { "unitCode": "wmoUnit:degC", "value": 1.0 },
+        "relativeHumidity": { "unitCode": "wmoUnit:percent", "value": 62 },
+        "windSpeed": "10 mph",
+        "windDirection": "N",
+        "shortForecast": "Mostly Cloudy",
+        "icon": "https://api.weather.gov/icons/land/night/bkn?size=small"
+      },
+      {
+        "number": 3,
+        "name": "Tonight",
+        "startTime": "2026-12-07T19:00:00-05:00",
+        "endTime": "2026-12-07T20:00:00-05:00",
+        "isDaytime": false,
+        "temperature": 39,
+        "temperatureUnit": "F",
+        "probabilityOfPrecipitation": { "unitCode": "wmoUnit:percent", "value": 0 },
+        "dewpoint": { "unitCode": "wmoUnit:degC", "value": -1.0 },
+        "relativeHumidity": { "unitCode": "wmoUnit:percent", "value": 70 },
+        "windSpeed": "5 mph",
+        "windDirection": "CALM",
+        "shortForecast": "Clear",
+        "icon": "https://api.weather.gov/icons/land/night/skc?size=small"
+      }
+    ]
+  }
+}

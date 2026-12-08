@@ -12,23 +12,29 @@ import {
   Search,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { AtlasSummary, EarthquakeFilters } from "./features/atlas/Atlas";
 import { observedTime, useEarthquakeSource } from "./features/atlas/api";
 import type { MapItem } from "./features/map/geography";
 import { useWorkspace, type MapStatus } from "./features/map/store";
 import {
   formatUtc,
+  useRelease,
   useSystemStatus,
   useUtcClock,
 } from "./features/status/status";
 import { routes, usePath } from "./navigation";
+import { useHealth, useSkyline } from "./features/skyline/api";
+import Skyline from "./features/skyline/Skyline";
+import Storm from "./features/storm/Storm";
 import CommandPalette from "./workspace/CommandPalette";
 import { LayerControls, ModuleLinks, PresetList } from "./workspace/Controls";
 import { Dialog } from "./workspace/Dialog";
 import { EventFilters, EventList, SelectionDetails } from "./workspace/Events";
 import Overview, { type OverviewSheet } from "./workspace/Overview";
 import { RouteLink } from "./workspace/RouteLink";
+
+const Airports = lazy(() => import("./features/skyline/Airports"));
 
 type Sheet = OverviewSheet | "commands" | "modules" | "services";
 
@@ -54,7 +60,10 @@ function UtcClock() {
 export default function App() {
   const path = usePath();
   const atlas = path === "/atlas";
-  const showsMap = path === "/" || atlas;
+  const airports = path.startsWith("/skyline/airports");
+  const skyline = path === "/skyline" || airports;
+  const storm = path === "/storm";
+  const showsMap = path === "/" || atlas || skyline || storm;
   const route = routes.find((item) => item.path === path);
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const sidebar = useWorkspace((state) => state.panels.sidebar);
@@ -62,8 +71,13 @@ export default function App() {
   const mapStatus = useWorkspace((state) => state.mapStatus);
   const demo = useWorkspace((state) => state.demo);
   const system = useSystemStatus();
-  const earthquakes = useEarthquakeSource(showsMap);
-  const lastUsgsSync = earthquakes.data?.last_success_at;
+  const release = useRelease();
+  const earthquakes = useEarthquakeSource(showsMap && !skyline && !storm);
+  const aviationHealth = useHealth(skyline);
+  const sourceName = skyline ? "adsb.lol" : "USGS";
+  const lastUsgsSync = skyline
+    ? aviationHealth.data?.last_success_at
+    : earthquakes.data?.last_success_at;
   const systemTone =
     system.status === "Services ready"
       ? "good"
@@ -92,6 +106,7 @@ export default function App() {
   }
 
   function selectItem(item: MapItem) {
+    useSkyline.getState().set({ selected: null, follow: false });
     useWorkspace.getState().selectItem(item);
     openInspector();
   }
@@ -166,7 +181,7 @@ export default function App() {
             <span className="system-text">{system.status}</span>
             <Activity className="mobile-only" size={16} aria-hidden="true" />
           </button>
-          {showsMap && (
+          {showsMap && !storm && (
             <button
               type="button"
               className="icon-button wallboard-toggle"
@@ -192,7 +207,7 @@ export default function App() {
               <h2>Geographic presets</h2>
               <PresetList />
             </section>
-            {showsMap && (
+            {showsMap && !storm && (
               <section>
                 <h2>Map layers</h2>
                 <LayerControls />
@@ -201,7 +216,17 @@ export default function App() {
           </aside>
         )}
         <main id="workspace" className="workspace" tabIndex={-1}>
-          {showsMap ? (
+          {path === "/storm" ? (
+            <Storm />
+          ) : path === "/skyline" ? (
+            <Skyline />
+          ) : airports ? (
+            <Suspense
+              fallback={<p role="status">Loading airport intelligence…</p>}
+            >
+              <Airports />
+            </Suspense>
+          ) : showsMap ? (
             <Overview
               onSelect={selectItem}
               onFocus={focusItem}
@@ -245,21 +270,27 @@ export default function App() {
             {modeLabels[mapStatus]}
           </span>
         )}
-        {showsMap && (
+        {showsMap && storm && (
+          <span title="STORM radar archive sources">
+            <Radio size={13} aria-hidden="true" />
+            STORM radar · archived nowCOAST / IEM frames
+          </span>
+        )}
+        {showsMap && !storm && (
           <span
             className="atlas-sync"
             title={
               lastUsgsSync
-                ? `Last successful USGS synchronization: ${observedTime(lastUsgsSync)}`
+                ? `Last successful ${sourceName} synchronization: ${observedTime(lastUsgsSync)}`
                 : undefined
             }
           >
             <Radio size={13} aria-hidden="true" />
-            {demo
+            {demo && !skyline
               ? "Synthetic demo"
               : lastUsgsSync
-                ? `USGS synced ${formatUtc(Date.parse(lastUsgsSync)).slice(0, 5)} UTC`
-                : "USGS · Awaiting sync"}
+                ? `${sourceName} synced ${formatUtc(Date.parse(lastUsgsSync)).slice(0, 5)} UTC`
+                : `${sourceName} · Awaiting sync`}
           </span>
         )}
         <span className="service-check" title="Last service check">
@@ -359,6 +390,56 @@ export default function App() {
             >
               <RefreshCw size={15} /> Refresh status
             </button>
+            <section className="release-details" aria-label="Release details">
+              <h3>Release</h3>
+              {release.isPending ? (
+                <p role="status">Loading release information…</p>
+              ) : release.isError || !release.data ? (
+                <p>Release information unavailable.</p>
+              ) : (
+                <>
+                  <dl>
+                    <div>
+                      <dt>Version</dt>
+                      <dd>{release.data.version}</dd>
+                    </div>
+                    <div>
+                      <dt>Commit</dt>
+                      <dd>
+                        {release.data.commit
+                          ? release.data.commit.slice(0, 12)
+                          : "Development build"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Schema</dt>
+                      <dd>{release.data.migration}</dd>
+                    </div>
+                    <div>
+                      <dt>Built</dt>
+                      <dd>{release.data.build_date ?? "Development build"}</dd>
+                    </div>
+                    <div>
+                      <dt>Modules</dt>
+                      <dd>{release.data.modules.join(", ")}</dd>
+                    </div>
+                  </dl>
+                  {release.data.known_limitations.length > 0 && (
+                    <details>
+                      <summary>
+                        Known limitations (
+                        {release.data.known_limitations.length})
+                      </summary>
+                      <ul>
+                        {release.data.known_limitations.map((limitation) => (
+                          <li key={limitation}>{limitation}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                </>
+              )}
+            </section>
           </div>
         </Dialog>
       )}

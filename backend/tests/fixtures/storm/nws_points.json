@@ -1,0 +1,29 @@
+{
+  "id": "https://api.weather.gov/points/38.9072,-77.0369",
+  "type": "Feature",
+  "properties": {
+    "@id": "https://api.weather.gov/points/38.9072,-77.0369",
+    "gridId": "LWX",
+    "gridX": 96,
+    "gridY": 71,
+    "forecast": "https://api.weather.gov/gridpoints/LWX/96,71/forecast",
+    "forecastHourly": "https://api.weather.gov/gridpoints/LWX/96,71/forecast/hourly",
+    "forecastGridData": "https://api.weather.gov/gridpoints/LWX/96,71",
+    "observationStations": "https://api.weather.gov/gridpoints/LWX/96,71/stations",
+    "relativeLocation": {
+      "type": "Feature",
+      "properties": {
+        "city": "Washington",
+        "state": "DC",
+        "distance": { "unitCode": "wmoUnit:m", "value": 1200 },
+        "bearing": { "unitCode": "wmoUnit:degree_(angle)", "value": 180 }
+      },
+      "geometry": { "type": "Point", "coordinates": [-77.0369, 38.9072] }
+    },
+    "forecastZone": "https://api.weather.gov/zones/forecast/DCZ001",
+    "county": "https://api.weather.gov/zones/county/DCC001",
+    "fireWeatherZone": "https://api.weather.gov/zones/fire/DCZ001",
+    "timeZone": "America/New_York",
+    "radarStation": "KLWX"
+  }
+}

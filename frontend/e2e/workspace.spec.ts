@@ -271,7 +271,10 @@ test("navigates all module routes and supports keyboard commands and city search
     await modules.getByRole("link", { name, exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/${name.toLowerCase()}$`));
     await expect(page.getByRole("heading", { name })).toBeVisible();
-    await expect(page.getByText("Future module")).toBeVisible();
+    if (name === "Storm")
+      await expect(page.getByLabel("Storm radar workspace")).toBeVisible();
+    if (name !== "Skyline" && name !== "Storm")
+      await expect(page.getByText("Future module")).toBeVisible();
   }
   await page.reload();
   await expect(page.getByRole("heading", { name: "Watchtower" })).toBeVisible();
@@ -320,6 +323,44 @@ test("uses wallboard and fullscreen and shows actual degraded service status", a
   await page.getByRole("button", { name: "Exit fullscreen" }).click();
   await expect(
     page.getByRole("button", { name: "Fullscreen map" }),
+  ).toBeVisible();
+});
+
+test("shows release identity and known limitations in system status", async ({
+  page,
+}) => {
+  await page.route("**/api/release", (route) =>
+    route.fulfill({
+      json: {
+        version: "0.1.0",
+        commit: "a".repeat(40),
+        build_date: "2026-12-08T12:34:56Z",
+        migration: "0008_storm_alert_intelligence",
+        modules: ["ATLAS", "SKYLINE", "Airport Intelligence", "STORM"],
+        required_env: ["NEXUS_DB_APP_PASSWORD"],
+        recommended_env: ["NEXUS_STORM_ENABLED"],
+        known_limitations: ["Private network access is required."],
+        source: "image",
+      },
+    }),
+  );
+  await openFallback(page);
+  await page.getByRole("button", { name: /System status/ }).click();
+  const services = page.getByRole("dialog", { name: "System status" });
+  await expect(
+    services.getByRole("heading", { name: "Release" }),
+  ).toBeVisible();
+  await expect(services.getByText("0.1.0", { exact: true })).toBeVisible();
+  await expect(
+    services.getByText("0008_storm_alert_intelligence", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    services.getByText("ATLAS, SKYLINE, Airport Intelligence, STORM", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    services.getByText("Known limitations (1)", { exact: true }),
   ).toBeVisible();
 });
 

@@ -1,0 +1,35 @@
+# Verification-only API used by scripts/check_skyline_interval.py.
+# The default API keeps the configured interval so both bucket widths can be compared.
+# Keep this declaration in sync with the base `api` service; it is repeated
+# deliberately so Compose 2.24.4 does not need extends or !reset.
+services:
+  api-interval:
+    image: nexus-intelligence-backend:0.1.0
+    pull_policy: never
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      NEXUS_DB_PASSWORD: ${NEXUS_DB_APP_PASSWORD:?Set a generated NEXUS_DB_APP_PASSWORD}
+      NEXUS_SKYLINE_INTERVAL_SECONDS: "120"
+      NEXUS_SKYLINE_ENABLED: "false"
+      NEXUS_USGS_ENABLED: "false"
+    networks: [api, data]
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/ready', timeout=6).close()"]
+      interval: 15s
+      timeout: 7s
+      retries: 3
+      start_period: 10s
+    mem_limit: 384m
+    restart: "no"
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

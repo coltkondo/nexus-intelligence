@@ -1,0 +1,37 @@
+{
+  "properties": {
+    "updateTime": "2026-12-07T15:30:00+00:00",
+    "forecastGenerator": "BaselineForecastGenerator",
+    "units": "us",
+    "periods": [
+      {
+        "number": 1,
+        "name": "This Afternoon",
+        "startTime": "2026-12-07T16:00:00-05:00",
+        "endTime": "2026-12-07T18:00:00-05:00",
+        "isDaytime": true,
+        "temperature": 48,
+        "temperatureUnit": "F",
+        "windSpeed": "5 to 10 mph",
+        "windDirection": "NW",
+        "probabilityOfPrecipitation": { "unitCode": "wmoUnit:percent", "value": 20 },
+        "relativeHumidity": { "unitCode": "wmoUnit:percent", "value": 50 },
+        "shortForecast": "Mostly Sunny"
+      },
+      {
+        "number": 2,
+        "name": "Tonight",
+        "startTime": "2026-12-07T18:00:00-05:00",
+        "endTime": "2026-12-08T06:00:00-05:00",
+        "isDaytime": false,
+        "temperature": 35,
+        "temperatureUnit": "F",
+        "windSpeed": "5 mph",
+        "windDirection": "N",
+        "probabilityOfPrecipitation": { "unitCode": "wmoUnit:percent", "value": 0 },
+        "relativeHumidity": { "unitCode": "wmoUnit:percent", "value": 75 },
+        "shortForecast": "Clear"
+      }
+    ]
+  }
+}

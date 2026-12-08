@@ -1,0 +1,11 @@
+{
+  "now": 1796604057001,
+  "ctime": 1796604057001,
+  "msg": "No error",
+  "ptime": 0,
+  "ac": [
+    {"alt_baro": 5900, "alt_geom": 5825, "baro_rate": -704, "gs": 256.0, "track": 89.33, "seen": 0.2, "seen_pos": 0.393, "t": "E55P", "type": "adsb_icao", "hex": "a00001", "flight": "TEST1   ", "lat": 39.24, "lon": -77.84},
+    {"alt_baro": "ground", "gs": 15.5, "seen": 0.7, "seen_pos": 0.938, "t": "E75L", "type": "adsb_icao", "hex": "a00002", "flight": "TEST2   ", "lat": 38.94, "lon": -77.46}
+  ],
+  "total": 2
+}

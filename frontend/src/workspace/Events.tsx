@@ -1,3 +1,6 @@
+import { useAircraft, useSkyline } from "../features/skyline/api";
+import { usePath } from "../navigation";
+import { RouteLink } from "./RouteLink";
 import {
   Activity,
   Crosshair,
@@ -16,12 +19,60 @@ import {
   EarthquakeList,
 } from "../features/atlas/Atlas";
 
+function AircraftStream() {
+  const selected = useSkyline((s) => s.selected);
+  const aircraft = useAircraft();
+  return (
+    <section
+      className="aircraft-stream"
+      aria-label="Aircraft observation stream"
+    >
+      <div className="atlas-list-title">
+        <strong>Aircraft observations</strong>
+        <RouteLink href="/skyline">Open SKYLINE</RouteLink>
+      </div>
+      {aircraft.isError ? (
+        <p className="empty-copy">Aircraft cache unavailable</p>
+      ) : aircraft.isPending ? (
+        <p className="empty-copy">Loading aircraft…</p>
+      ) : !aircraft.data?.positions.length ? (
+        <p className="empty-copy">No stored aircraft match aviation filters</p>
+      ) : (
+        <ul className="event-list">
+          {aircraft.data.positions.slice(0, 6).map((p) => (
+            <li key={p.identifier}>
+              <button
+                onClick={() =>
+                  useSkyline.getState().set({ selected: p.identifier })
+                }
+                aria-pressed={selected === p.identifier}
+              >
+                <Activity size={14} />
+                <strong>{p.callsign || p.identifier}</strong>
+                <span>{p.aircraft_type || "Unknown type"}</span>
+                <span>{p.stale ? "Stale" : "Recent"}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export function EventList({ onSelect }: { onSelect: (item: MapItem) => void }) {
+  const path = usePath();
   const demo = useWorkspace((state) => state.demo);
   const filter = useWorkspace((state) => state.filter);
   const selection = useWorkspace((state) => state.selection);
   const rows = visibleEvents(demo, filter);
-  if (!demo) return <EarthquakeList onSelect={onSelect} />;
+  if (!demo)
+    return (
+      <>
+        <EarthquakeList onSelect={onSelect} />
+        {path === "/" && <AircraftStream />}
+      </>
+    );
   if (!rows.length)
     return <p className="empty-copy">No demo events match these filters.</p>;
   return (

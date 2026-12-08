@@ -90,5 +90,11 @@ export function navigate(path: string) {
 }
 
 export function navigateToMap() {
-  if (window.location.pathname.replace(/\/+$/, "") !== "/atlas") navigate("/");
+  const current = window.location.pathname.replace(/\/+$/, "");
+  if (
+    current !== "/atlas" &&
+    current !== "/storm" &&
+    !current.startsWith("/skyline")
+  )
+    navigate("/");
 }

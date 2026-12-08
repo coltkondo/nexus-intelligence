@@ -1,0 +1,20 @@
+{
+  "id": "https://api.weather.gov/stations/KDCA",
+  "type": "Feature",
+  "geometry": { "type": "Point", "coordinates": [-77.0375, 38.8521] },
+  "properties": {
+    "@id": "https://api.weather.gov/stations/KDCA",
+    "stationIdentifier": "KDCA",
+    "name": "Ronald Reagan Washington National Airport",
+    "timeZone": "America/New_York",
+    "stationType": "ASOS",
+    "elevation": { "unitCode": "wmoUnit:m", "value": 4.6 },
+    "country": "US",
+    "state": "VA",
+    "county": "https://api.weather.gov/zones/county/VAC059",
+    "forecast": "https://api.weather.gov/zones/forecast/VAZ054",
+    "countyZone": "https://api.weather.gov/zones/county/VAC059",
+    "fireWeatherZone": "https://api.weather.gov/zones/fire/VAZ054",
+    "type": "Feature"
+  }
+}

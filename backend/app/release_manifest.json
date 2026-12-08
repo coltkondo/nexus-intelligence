@@ -1,0 +1,40 @@
+{
+  "version": "0.1.0",
+  "migration": "0008_storm_alert_intelligence",
+  "upgrade_from": [
+    "0001_worker_runs",
+    "0002_earthquakes",
+    "0003_skyline",
+    "0004_skyline_history",
+    "0005_airport_intelligence",
+    "0006_storm",
+    "0007_storm_saved_locations"
+  ],
+  "modules": [
+    "ATLAS",
+    "SKYLINE",
+    "Airport Intelligence",
+    "STORM"
+  ],
+  "required_env": [
+    "NEXUS_DB_ADMIN_PASSWORD",
+    "NEXUS_DB_MIGRATOR_PASSWORD",
+    "NEXUS_DB_APP_PASSWORD"
+  ],
+  "recommended_env": [
+    "NEXUS_SKYLINE_ENABLED",
+    "NEXUS_AVIATION_WEATHER_ENABLED",
+    "NEXUS_STORM_ENABLED",
+    "NEXUS_STORM_USER_AGENT"
+  ],
+  "known_limitations": [
+    "No application authentication; private network access and a loopback-only publish are required.",
+    "The ATLAS/USGS archive has no configured retention setting.",
+    "PostgreSQL has no hard per-database disk quota; monitor volume growth.",
+    "No 24-72 hour production soak has been performed.",
+    "Zone-derived NWS alert geometry is implemented but not live-verified.",
+    "CI browser smoke tests depend on live providers.",
+    "STORM geocoding and point-forecast caches are process-local; keep one API replica.",
+    "Provider observations and forecasts can be delayed or stale."
+  ]
+}

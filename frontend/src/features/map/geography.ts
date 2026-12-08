@@ -23,6 +23,15 @@ export const presets = {
       ],
     },
   },
+  conus: {
+    name: "CONUS",
+    camera: {
+      bounds: [
+        [-126, 23],
+        [-66, 50],
+      ],
+    },
+  },
   washington: {
     name: "Washington DC",
     camera: { center: [-77.0365, 38.8977], zoom: 10 },

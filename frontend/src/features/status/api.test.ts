@@ -1,7 +1,39 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readSystemStatus } from "./api";
+import { readRelease, readSystemStatus } from "./api";
+
+const releasePayload = {
+  version: "0.1.0",
+  commit: "a".repeat(40),
+  build_date: "2026-12-08T12:34:56Z",
+  migration: "0008_storm_alert_intelligence",
+  modules: ["ATLAS", "SKYLINE", "Airport Intelligence", "STORM"],
+  required_env: ["NEXUS_DB_APP_PASSWORD"],
+  recommended_env: ["NEXUS_STORM_ENABLED"],
+  known_limitations: ["Private network only."],
+  source: "image",
+};
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe("readRelease", () => {
+  it("reads the same-origin release route without caching", async () => {
+    const fetch = vi.fn(() => Promise.resolve(Response.json(releasePayload)));
+    vi.stubGlobal("fetch", fetch);
+    await expect(readRelease()).resolves.toEqual(releasePayload);
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/release",
+      expect.objectContaining({ cache: "no-store" }),
+    );
+  });
+
+  it("rejects an unexpected release payload", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(Response.json({ version: 1 }))),
+    );
+    await expect(readRelease()).rejects.toThrow("unexpected shape");
+  });
+});
 
 describe("readSystemStatus", () => {
   it("reads the two same-origin status routes", async () => {

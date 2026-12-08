@@ -8,7 +8,10 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project --no-cache
 
 FROM python AS runtime
-ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ARG NEXUS_GIT_COMMIT=unknown
+ARG NEXUS_BUILD_DATE=unknown
+ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
+    NEXUS_GIT_COMMIT=$NEXUS_GIT_COMMIT NEXUS_BUILD_DATE=$NEXUS_BUILD_DATE
 WORKDIR /app
 COPY --from=dependencies /app/.venv .venv
 COPY alembic.ini ./

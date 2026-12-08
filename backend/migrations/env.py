@@ -3,9 +3,12 @@ import logging
 from alembic import context
 from sqlalchemy import create_engine, pool, text
 
+from app import skyline_models  # noqa: F401 - register SKYLINE tables for Alembic
+from app.aviation import models as aviation_models  # noqa: F401 - register airport tables
 from app.config import Settings
 from app.db import SCHEMA
 from app.models import Base
+from app.storm import models as storm_models  # noqa: F401 - register STORM tables for Alembic
 
 logging.basicConfig(level=logging.INFO)
 

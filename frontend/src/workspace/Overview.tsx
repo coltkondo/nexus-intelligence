@@ -18,6 +18,9 @@ import { EventList, FiltersButton, Inspector } from "./Events";
 import { SourceNotice } from "../features/atlas/Atlas";
 import { type EarthquakeItem, useEarthquakes } from "../features/atlas/api";
 
+import { AircraftInspector } from "../features/skyline/Skyline";
+import { useSkyline } from "../features/skyline/api";
+import StormOverview from "./StormOverview";
 const MapPanel = lazy(() => import("../features/map/MapPanel"));
 const noMarkers: EarthquakeItem[] = [];
 
@@ -35,6 +38,7 @@ export default function Overview({
   openSheet: (sheet: OverviewSheet) => void;
   atlas: boolean;
 }) {
+  const aircraftSelected = useSkyline((s) => s.selected);
   const stage = useRef<HTMLElement>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -158,6 +162,7 @@ export default function Overview({
             {demo && (
               <div className="demo-flag">Demo mode · synthetic events</div>
             )}
+            {!atlas && <StormOverview />}
             <MapLegend />
             {!demo && earthquakes.data?.truncated && (
               <p className="atlas-map-limit" role="status">
@@ -207,7 +212,11 @@ export default function Overview({
           </button>
         </nav>
       </div>
-      {inspector && <Inspector focusOnMap={onFocus} atlas={atlas} />}
+      {aircraftSelected && !atlas ? (
+        <AircraftInspector key={aircraftSelected} />
+      ) : (
+        inspector && <Inspector focusOnMap={onFocus} atlas={atlas} />
+      )}
     </div>
   );
 }
