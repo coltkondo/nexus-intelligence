@@ -21,7 +21,6 @@ FLAGS = {
     "NEXUS_AIRPORTS": "KDCA,KIAD",
     "NEXUS_STORM_STATIONS": "KDCA,KIAD",
     "NEXUS_STORM_ALERT_AREAS": "DC,MD",
-    "NEXUS_SKYLINE_API_KEY": "not-printed",
 }
 
 
@@ -51,7 +50,13 @@ def test_activation_preflight_accepts_a_complete_environment(tmp_path):
     result = run_env(tmp_path, {**PASSWORDS, **FLAGS}, "--require-activation")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "explicitly enabled" in result.stdout
-    assert "not-printed" not in result.stdout
+    assert "a" * 32 not in result.stdout
+
+
+def test_activation_preflight_accepts_a_keyless_skyline(tmp_path):
+    values = {**PASSWORDS, **FLAGS, "NEXUS_SKYLINE_API_KEY": ""}
+    result = run_env(tmp_path, values, "--require-activation")
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_activation_preflight_rejects_a_disabled_collector(tmp_path):
@@ -80,4 +85,4 @@ def test_activation_preflight_rejects_crlf_and_does_not_echo_values(tmp_path):
     )
     assert result.returncode == 2
     assert "CRLF" in result.stdout
-    assert "not-printed" not in result.stdout
+    assert "a" * 32 not in result.stdout

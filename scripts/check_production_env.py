@@ -25,12 +25,9 @@ REQUIRED_NON_SECRET_KEYS = (
     "NEXUS_STORM_STATIONS",
     "NEXUS_STORM_ALERT_AREAS",
 )
-READ_KEYS = (
-    PASSWORD_KEYS
-    + ACTIVATION_KEYS
-    + REQUIRED_NON_SECRET_KEYS
-    + ("NEXUS_SKYLINE_API_KEY",)
-)
+READ_KEYS = PASSWORD_KEYS + ACTIVATION_KEYS + REQUIRED_NON_SECRET_KEYS
+# NEXUS_SKYLINE_API_KEY is optional: adsb.lol allows keyless access, and the
+# application validates the key when one is supplied. Activation never requires it.
 TRUE_VALUES = {"1", "true", "yes", "on"}
 FALSE_VALUES = {"0", "false", "no", "off"}
 
@@ -115,8 +112,6 @@ def main() -> int:
             failures.append(
                 "required collector targets are empty: " + ", ".join(empty_targets)
             )
-        if not values.get("NEXUS_SKYLINE_API_KEY"):
-            failures.append("NEXUS_SKYLINE_API_KEY is not set")
 
     if failures:
         for failure in failures:

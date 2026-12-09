@@ -166,7 +166,8 @@ keys the operator intends to activate; do not replace the file or print its
 values:
 
 - [ ] `NEXUS_USGS_ENABLED=true`
-- [ ] `NEXUS_SKYLINE_ENABLED=true` and `NEXUS_SKYLINE_API_KEY` set
+- [ ] `NEXUS_SKYLINE_ENABLED=true` (the adsb.lol key is optional; leave it
+      empty for keyless access)
 - [ ] `NEXUS_AVIATION_WEATHER_ENABLED=true`
 - [ ] `NEXUS_STORM_ENABLED=true`
 - [ ] `NEXUS_STORM_NWS_ENABLED=true`
