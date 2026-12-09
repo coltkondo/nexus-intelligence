@@ -38,9 +38,14 @@ class RehearsalError(RuntimeError):
 
 
 def run(
-    args: list[str], *, check: bool = True, **kwargs
+    args: list[str], *, check: bool = True, stdin=None, **kwargs
 ) -> subprocess.CompletedProcess:
-    result = subprocess.run(args, text=True, capture_output=True, check=False, **kwargs)
+    # A file handle must be forwarded as stdin; input= only accepts str or
+    # bytes. Text mode still applies to captured stdout and stderr.
+    if stdin is not None:
+        kwargs.setdefault("stdin", stdin)
+    kwargs.setdefault("text", True)
+    result = subprocess.run(args, capture_output=True, check=False, **kwargs)
     if check and result.returncode:
         detail = (result.stderr or result.stdout or "").strip().splitlines()
         tail = " | ".join(line[-300:] for line in detail[-4:])
@@ -110,9 +115,32 @@ def wait_ready(container: str) -> None:
     raise RehearsalError("temporary PostgreSQL did not become ready")
 
 
+def existing_tables(container: str) -> set[str]:
+    result = docker(
+        "exec",
+        container,
+        "psql",
+        "-U",
+        "postgres",
+        "-d",
+        "nexus",
+        "-Atc",
+        "select tablename from pg_tables where schemaname = 'nexus'",
+    )
+    return set(result.stdout.split())
+
+
 def counts(container: str) -> dict[str, int]:
+    """Count representative tables that the archived revision actually has.
+
+    A backup taken before a later migration cannot contain that migration's
+    tables, so absence is reported by omission, not as a failed count.
+    """
+    present = existing_tables(container)
     found: dict[str, int] = {}
     for table in TABLES:
+        if table.removeprefix("nexus.") not in present:
+            continue
         query = f"select count(*) from {table}"
         result = docker(
             "exec", container, "psql", "-U", "postgres", "-d", "nexus", "-Atc", query

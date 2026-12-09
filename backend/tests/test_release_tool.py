@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -346,10 +347,11 @@ def test_deploy_records_a_verified_release_and_preserves_prior_images(tmp_path):
     assert metadata["commit"] == COMMIT
     assert list(tool.config.backup_dir.glob("deploy-*.json"))
     assert metadata["previous_images"]["backend"] == "sha256:image"
-    assert any(
-        " tag " in " ".join(command) and ":prior-release" in " ".join(command)
-        for command in runtime.commands
-    )
+    tag_targets = [
+        command[-1] for command in runtime.commands if command[:2] == ["docker", "tag"]
+    ]
+    assert "nexus-intelligence-backend:prior-release" in tag_targets
+    assert "nexus-intelligence-web:prior-release" in tag_targets
     assert any("build api web" in " ".join(command) for command in runtime.commands)
 
 
@@ -767,3 +769,104 @@ def test_sanitize_redacts_environment_url_and_bearer_values():
     )
     for secret in ("secret", "another", "token-value", "json-secret", "user:pass"):
         assert secret not in value
+
+
+READ_STDIN = (
+    "import hashlib, sys\n"
+    "data = sys.stdin.buffer.read()\n"
+    "print(len(data))\n"
+    "print(hashlib.sha256(data).hexdigest())\n"
+)
+
+
+def real_stdin_runner(runtime):
+    """Stream the archive into a real subprocess, as pg_restore reads it."""
+
+    def runner(command, **kwargs):
+        if "pg_restore -l" in " ".join(command):
+            handle = kwargs.get("stdin")
+            assert handle is not None, "archive validation must stream through stdin"
+            return subprocess.run(
+                [sys.executable, "-c", READ_STDIN],
+                stdin=handle,
+                text=kwargs.get("text", True),
+                capture_output=True,
+                timeout=kwargs.get("timeout", 30),
+            )
+        return runtime(command, **kwargs)
+
+    return runner
+
+
+def test_run_streams_a_binary_file_into_a_real_subprocess(tmp_path):
+    tool = release_tool.Tool(make_config(tmp_path))
+    payload = bytes(range(256)) * 4096
+    archive = tmp_path / "archive.pgdump"
+    archive.write_bytes(payload)
+    with archive.open("rb") as handle:
+        result = tool.run(
+            [sys.executable, "-c", READ_STDIN],
+            stdin=handle,
+            text=False,
+            timeout=60,
+        )
+    lines = result.stdout.decode("utf-8").split()
+    assert lines == [str(len(payload)), hashlib.sha256(payload).hexdigest()]
+
+
+def test_run_forwards_text_input_through_real_stdin(tmp_path):
+    tool = release_tool.Tool(make_config(tmp_path))
+    result = tool.run(
+        [sys.executable, "-c", "import sys; print(sys.stdin.read().strip().upper())"],
+        input="streamed",
+    )
+    assert result.stdout.strip() == "STREAMED"
+
+
+def test_run_reports_a_real_subprocess_failure_and_sanitizes_stderr(tmp_path):
+    tool = release_tool.Tool(make_config(tmp_path))
+    secret = "top-secret-value"
+    script = (
+        "import os, sys; "
+        "sys.stderr.write('NEXUS_DB_APP_PASSWORD=' + os.environ['TEST_SECRET'] + '\\n'); "
+        "sys.exit(7)"
+    )
+    with pytest.raises(release_tool.ToolError) as error:
+        tool.run(
+            [sys.executable, "-c", script],
+            env={**os.environ, "TEST_SECRET": secret},
+        )
+    message = str(error.value)
+    assert "command failed (7)" in message
+    assert secret not in message
+    assert "[redacted]" in message
+
+
+def test_run_reports_a_real_subprocess_timeout(tmp_path):
+    tool = release_tool.Tool(make_config(tmp_path))
+    with pytest.raises(release_tool.ToolError, match="command timed out"):
+        tool.run([sys.executable, "-c", "import time; time.sleep(30)"], timeout=1)
+
+
+def test_create_backup_streams_the_archive_into_a_real_subprocess(tmp_path):
+    tool, runtime = make_tool(tmp_path)
+    tool.runner = real_stdin_runner(runtime)
+    metadata = release_tool.create_backup(tool)
+    assert metadata["status"] == "verified"
+    archive = tool.config.backup_dir / metadata["dump"]
+    assert archive.read_bytes() == b"PGDMP-test-archive"
+    assert metadata["bytes"] == len(b"PGDMP-test-archive")
+    assert archive.with_name(archive.name + ".sha256").is_file()
+
+
+def test_verify_backup_streams_the_archive_into_a_real_subprocess(tmp_path):
+    tool, runtime = make_tool(tmp_path)
+    tool.runner = real_stdin_runner(runtime)
+    tool.config.backup_dir.mkdir(parents=True)
+    archive = tool.config.backup_dir / "nexus-test.pgdump"
+    archive.write_bytes(b"PGDMP-verified-archive" * 64)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    archive.with_name(archive.name + ".sha256").write_text(
+        f"{digest}  {archive.name}\n", encoding="ascii"
+    )
+    release_tool._verify_backup(tool, archive)

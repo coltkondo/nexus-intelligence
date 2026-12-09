@@ -174,6 +174,7 @@ class Tool:
         allow_failure: bool = False,
         text: bool = True,
         input: Any = None,
+        stdin: Any = None,
         stdout: Any = None,
         env: dict[str, str] | None = None,
         timeout: int = 180,
@@ -186,7 +187,12 @@ class Tool:
         }
         if env is not None:
             kwargs["env"] = env
-        if input is not None:
+        # A binary file handle must go to stdin. subprocess.run(input=...) only
+        # accepts str or bytes, so an open archive fails with a memoryview error
+        # and must never be read into memory to work around that.
+        if stdin is not None:
+            kwargs["stdin"] = stdin
+        elif input is not None:
             kwargs["input"] = input
         if stdout is None:
             kwargs["capture_output"] = True
@@ -614,7 +620,7 @@ def create_backup(tool: Tool, *, label: str = "manual") -> dict[str, Any]:
         with partial.open("rb") as handle:
             tool.run(
                 tool.compose("exec", "-T", "db", "pg_restore", "-l"),
-                input=handle,
+                stdin=handle,
                 text=False,
                 timeout=120,
             )
@@ -734,7 +740,10 @@ def _tag_previous_images(tool: Tool, metadata: dict[str, Any]) -> dict[str, str 
     for name, image in (("backend", BACKEND_IMAGE), ("web", WEB_IMAGE)):
         identifier = previous[name]
         if identifier:
-            tool.run(tool.docker("tag", identifier, f"{image}:{PRIOR_TAG}"))
+            # The image already ends with its version tag, so append the
+            # preservation tag to the repository name instead.
+            repository = image.rsplit(":", 1)[0]
+            tool.run(tool.docker("tag", identifier, f"{repository}:{PRIOR_TAG}"))
     metadata["images"] = previous
     return previous
 
@@ -1145,7 +1154,7 @@ def _verify_backup(tool: Tool, backup: Path) -> None:
     with backup.open("rb") as handle:
         tool.run(
             tool.compose("exec", "-T", "db", "pg_restore", "-l"),
-            input=handle,
+            stdin=handle,
             text=False,
             timeout=120,
         )

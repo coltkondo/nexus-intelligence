@@ -955,3 +955,66 @@ freshness, Tailscale access, resource readings and a 24–72 hour soak remain
 outstanding. The operator should follow
 [DEPLOYMENT.md](DEPLOYMENT.md) and record evidence in
 [PRODUCTION_VERIFICATION.md](PRODUCTION_VERIFICATION.md).
+
+## Production hotfix — archive streaming in release tooling
+
+Corrected the release tooling on December 9, 2026 after the production
+`deploy.sh` failed in `create_backup()` with the database at schema
+`0002_earthquakes`. Production was not accessed, and no production
+configuration or deployment safeguard was changed.
+
+### Corrected
+
+- `Tool.run()` accepted only `input=`, which `subprocess.run` requires to be
+  `str` or `bytes`. Passing an open binary archive raised
+  `TypeError: memoryview: a bytes-like object is required, not
+  '_io.BufferedReader'` before any image build or migration.
+- Added a `stdin` parameter to `Tool.run()` and forwarded it to
+  `subprocess.run(stdin=...)`, so `pg_restore -l` reads the archive through the
+  file descriptor. The archive is never loaded into memory.
+- `create_backup()` and `_verify_backup()` now pass the archive with `stdin=`.
+  Backup verification, the SHA-256 sidecar, `0600` permissions, failure cleanup,
+  metadata and the deployment lock are unchanged.
+- `scripts/rehearse_restore.py` accepts the same `stdin` form for callers that
+  stream an archive. Its normal text capture is unchanged.
+- Audited every `subprocess` call in the release tooling and restore rehearsal.
+  No other call passes a file handle; the restore rehearsal uses `docker cp`.
+- The isolated upgrade rehearsal then found a second defect on the same path:
+  `_tag_previous_images()` built `nexus-intelligence-backend:0.1.0:prior-release`,
+  which Docker rejects as an invalid reference. The preservation tag now uses the
+  repository name, `nexus-intelligence-backend:prior-release`, and the test
+  asserts the exact tag target.
+- The restore rehearsal now counts only tables that the archived revision has,
+  so a pre-upgrade backup restores cleanly instead of failing on tables added by
+  later migrations.
+
+### Verification
+
+Verified locally on Windows with Docker Desktop on December 9, 2026. Production
+was not accessed.
+
+| Check | Result |
+| --- | --- |
+| Release tooling | **55 cases passed** across the release-tool, restore-rehearsal, environment and manifest test files. |
+| Real subprocess regression | New tests run `subprocess.run` directly: a 1 MiB binary file streamed through `stdin`, text `input=`, captured stdout, a non-zero exit with sanitized stderr, and a timeout. |
+| Backup path | `create_backup()` and `_verify_backup()` stream a real archive into a real `pg_restore`-shaped child process through `stdin`. |
+| Backend quality | Ruff lint and format check passed for the changed files. |
+
+### Isolated deployment rehearsal
+
+Run on Windows with Docker Desktop on December 9, 2026 in a disposable Compose
+project `nexus-hotfix`, with a generated environment file outside the checkout,
+volume `nexus-hotfix_postgres` and loopback port 18091. Production was not
+accessed and no production value was used.
+
+| Check | Result |
+| --- | --- |
+| Starting schema | A fresh volume was upgraded to `0002_earthquakes`, the production schema. |
+| Preflight | Every check passed and printed `Upgrade path: 0002_earthquakes -> 0008_storm_alert_intelligence`. |
+| Backup | `create_backup()` wrote a 13,702-byte archive, its SHA-256 sidecar and metadata. `pg_restore -l` read the archive through `stdin`; the `memoryview` failure did not recur. |
+| Archive integrity | `sha256sum -c` reported OK for the sidecar. |
+| Build and migration | Both images built with the reviewed commit and Alembic upgraded the database to `0008_storm_alert_intelligence`. |
+| Startup and verification | `up -d --wait` succeeded. `verify()` reported `deployment: verified` with matching backend and web image revisions, healthy infrastructure and `live_data: fresh`: ATLAS, SKYLINE, 2 airports and four STORM providers. |
+| Release endpoint | `/api/release` reported version `0.1.0`, migration `0008_storm_alert_intelligence`, `source: image` and the commit under test. |
+| Prior images | `nexus-intelligence-backend:prior-release` and `nexus-intelligence-web:prior-release` were created from the pre-build images. |
+| Restore rehearsal | The pre-upgrade archive restored into a disposable PostGIS container at `0002_earthquakes`. A post-upgrade archive restored at `0008_storm_alert_intelligence` with `worker_runs=3`, `airports=2`, `earthquakes=216`, `storm_stations=2` and `storm_raster_frames=182`. |
