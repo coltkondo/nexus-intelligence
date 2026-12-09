@@ -40,9 +40,19 @@ git rev-parse "${RELEASE_TAG}^{commit}"
 curl -fsS http://127.0.0.1:8090/api/release
 ```
 
+`umask 077` is required and is not a problem for the images: the backend
+normalizes `/app/app`, `/app/migrations`, `/app/alembic.ini` and `/app/.venv`,
+and the web image copies `nginx.conf` and the compiled assets with explicit
+readable modes. Do not chmod the checkout and do not relax the umask. On a
+**new** volume only, make the database role bootstrap readable once:
+`chmod 0644 infra/postgres/30-nexus-roles.sh`. An existing volume ignores it.
+
 The two `rev-parse` values must match and `git status` must print nothing. The
-deploy command must exit 0 and end with `Verification passed` and
-`Known-good release recorded in last-good.json`. Then perform the browser and
+deploy command must exit 0, print a named stage before each operation, and end
+with `Verification passed`, `Deployment log:` and
+`Known-good release recorded in last-good.json`. Build, migration and startup
+output is streamed and also stored in `deploy-<stamp>.log` under the protected
+backup directory. Then perform the browser and
 live-data acceptance checks in
 [PRODUCTION_VERIFICATION.md](PRODUCTION_VERIFICATION.md) through the existing
 Tailscale origin.
@@ -54,8 +64,12 @@ Tailscale origin.
 ```
 
 Do not rerun the deployment, downgrade the schema, restore a backup or remove a
-volume to make an error disappear. Preserve the output and follow
-[DEPLOYMENT.md section 9](DEPLOYMENT.md#9-failed-deployment-recovery).
+volume to make an error disappear. Read the failed stage and the last lines of
+`deploy-<stamp>.log`, preserve the output, and follow
+[DEPLOYMENT.md section 9](DEPLOYMENT.md#9-failed-deployment-recovery). A failed
+build can move the `0.1.0` tags while the old containers keep running; the
+tooling then preserves the running image IDs as `prior-release` and a retry does
+not overwrite them.
 
 | Need | Command | Full detail |
 | --- | --- | --- |

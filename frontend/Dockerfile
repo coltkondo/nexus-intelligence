@@ -18,5 +18,18 @@ ARG NEXUS_BUILD_DATE=unknown
 LABEL org.opencontainers.image.revision="$NEXUS_GIT_COMMIT" \
       org.opencontainers.image.created="$NEXUS_BUILD_DATE" \
       org.opencontainers.image.title="nexus-intelligence-web"
-COPY nginx.conf /etc/nginx/conf.d/default.conf
-COPY --from=build /app/dist/ /usr/share/nginx/html/
+# The nginx runtime user is UID 101. A checkout cloned under umask 077 would
+# otherwise leave root-owned mode 0600 files that nginx cannot read. Copy with
+# explicit modes and normalize again so both the configuration and every
+# compiled asset and parent directory are readable.
+# The base image already sets USER nginx, so the normalization step must run
+# as root. The final USER restores the non-root runtime user.
+USER root
+COPY --chmod=0644 nginx.conf /etc/nginx/conf.d/default.conf
+COPY --chmod=0755 --from=build /app/dist/ /usr/share/nginx/html/
+RUN chmod a+rx /etc/nginx /etc/nginx/conf.d /usr/share/nginx \
+    && chmod a+r /etc/nginx/conf.d/default.conf \
+    && chmod -R a+rX /usr/share/nginx/html \
+    && test -r /etc/nginx/conf.d/default.conf \
+    && test -r /usr/share/nginx/html/index.html
+USER 101:101

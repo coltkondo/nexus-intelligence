@@ -20,5 +20,17 @@ COPY --from=dependencies /app/.venv .venv
 COPY alembic.ini ./
 COPY migrations ./migrations
 COPY app ./app
+# A production checkout can be cloned under umask 077, so COPY can preserve
+# mode 0600 files and mode 0700 directories. UID 10001 cannot read those. Make
+# every runtime resource world readable and every directory world traversable,
+# and keep root ownership. The read-only root filesystem is unchanged.
+RUN chmod a+rx /app \
+    && chmod -R a+rX /app/.venv \
+    && chmod -R a+rX /app/app \
+    && chmod -R a+rX /app/migrations \
+    && chmod a+r /app/alembic.ini \
+    && test -r /app/alembic.ini \
+    && test -r /app/app/__init__.py \
+    && test -x /app/app
 USER 10001:10001
 CMD ["uvicorn", "app.api:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]

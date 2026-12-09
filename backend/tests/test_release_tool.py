@@ -65,6 +65,36 @@ class FakeRuntime:
         self.worker_output = "worker ok\n"
         self.migration = MIGRATION
         self.commands: list[list[str]] = []
+        self.image_ids = {"backend": "sha256:image", "web": "sha256:image"}
+        self.preserved_ids = {
+            "backend": "sha256:image",
+            "web": "sha256:image",
+        }
+        self.running_ids: dict[str, str | None] = {"api": None, "web": None}
+        self.fail_build = False
+        self.build_output = ""
+
+    def stream(self, command, *, cwd, env, timeout, sink):
+        self.commands.append(command)
+        joined = " ".join(command)
+        if " compose " in f" {joined} " and "build api web" in joined:
+            for line in self.build_output.splitlines():
+                sink(line)
+            if self.fail_build:
+                return 1
+            self.image_ids = {"backend": "sha256:new-b", "web": "sha256:new-w"}
+            return 0
+        if " compose " in f" {joined} " and " run --rm --no-deps migrate " in joined:
+            sink("INFO  [alembic.runtime.migration] Context impl PostgreSQLImpl.")
+            if self.fail_migration:
+                sink("NEXUS_DB_MIGRATOR_PASSWORD=top-secret-value")
+                return 1
+            self.migration = MIGRATION
+            return 0
+        if " compose " in f" {joined} " and "up -d" in joined:
+            sink("Container nexus-intelligence-api-1  Started")
+            return 0
+        return 0
 
     @staticmethod
     def result(command, code=0, stdout="", stderr=""):
@@ -95,8 +125,31 @@ class FakeRuntime:
         if " image inspect " in f" {joined} ":
             if "Labels" in joined:
                 return self.result(command, stdout=self.commit + "\n")
-            return self.result(command, stdout="sha256:image\n")
+            reference = command[3]
+            if reference.endswith(":prior-release"):
+                name = "backend" if "backend" in reference else "web"
+                value = self.preserved_ids[name]
+            elif reference == release_tool.BACKEND_IMAGE:
+                value = self.image_ids["backend"]
+            elif reference == release_tool.WEB_IMAGE:
+                value = self.image_ids["web"]
+            else:
+                value = "sha256:image"
+            return self.result(command, stdout=f"{value}\n" if value else "")
+        if " compose " in f" {joined} " and " ps -q " in joined:
+            service = command[-1]
+            return self.result(
+                command,
+                stdout=f"cid-{service}\n" if self.running_ids.get(service) else "",
+            )
+        if command[:2] == ["docker", "inspect"] and "--format" in command:
+            service = str(command[-1]).removeprefix("cid-")
+            value = self.running_ids.get(service)
+            return self.result(command, stdout=f"{value}\n" if value else "")
         if command[:2] == ["docker", "tag"]:
+            if command[-1].endswith(":prior-release"):
+                name = "backend" if "backend" in command[-1] else "web"
+                self.preserved_ids[name] = command[-2]
             return self.result(command)
         if " compose " in f" {joined} " and " run --rm --no-deps migrate " in joined:
             if "upgrade head" in joined:
@@ -190,7 +243,7 @@ def make_tool(tmp_path: Path, **config_overrides):
     runtime = FakeRuntime()
     config.env_file.touch()
     config.compose_file.write_text("name: nexus-intelligence\n", encoding="utf-8")
-    return release_tool.Tool(config, runtime), runtime
+    return release_tool.Tool(config, runtime, runtime.stream), runtime
 
 
 def test_config_uses_existing_operator_environment_names(monkeypatch, tmp_path):
@@ -363,6 +416,128 @@ def test_deploy_stops_on_failed_migration_and_sanitizes_error(tmp_path):
     assert "top-secret-value" not in str(error.value)
     assert not any(" up -d" in f" {' '.join(command)}" for command in runtime.commands)
     assert (tool.config.backup_dir / "latest-backup.json").is_file()
+
+
+def test_failed_deployment_keeps_running_images_when_the_build_moved_the_tags(tmp_path):
+    tool, runtime = make_tool(tmp_path)
+    runtime.running_ids = {"api": "sha256:old-b", "web": "sha256:old-w"}
+    runtime.image_ids = {"backend": "sha256:old-b", "web": "sha256:old-w"}
+    runtime.preserved_ids = {"backend": "sha256:old-b", "web": "sha256:old-w"}
+    runtime.fail_migration = True
+    with pytest.raises(release_tool.ToolError, match="database migration"):
+        release_tool.deploy(tool, yes=True, wait_seconds=0)
+    builds = [
+        command for command in runtime.commands if "build api web" in " ".join(command)
+    ]
+    assert builds, "the build must run before the failed migration"
+    tags = [command for command in runtime.commands if command[:2] == ["docker", "tag"]]
+    assert tags
+    assert all(command[-2].startswith("sha256:old") for command in tags)
+    record = [
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in tool.config.backup_dir.glob("deploy-*.json")
+    ][-1]
+    assert record["status"] == "failed"
+    assert record["failed_stage"] == "database migration"
+    assert record["previous_images"] == {
+        "backend": "sha256:old-b",
+        "web": "sha256:old-w",
+    }
+    assert record["recovery"]["actions"]["backend"] == "tagged the running image"
+    log = (tool.config.backup_dir / record["log"]).read_text(encoding="utf-8")
+    assert "top-secret-value" not in log
+    assert "[redacted]" in log
+    assert "==> STAGE: database migration" in log
+    assert "FAILED during database migration" in log
+    stages = {stage["name"]: stage for stage in record["stages"]}
+    assert stages["database migration"]["status"] == "failed"
+    assert stages["preflight"]["status"] == "passed"
+    assert stages["image build"]["status"] == "passed"
+    assert "duration_seconds" in stages["image build"]
+
+
+def test_retry_never_moves_an_existing_recovery_tag(tmp_path):
+    tool, runtime = make_tool(tmp_path)
+    runtime.preserved_ids = {"backend": "sha256:good-b", "web": "sha256:good-w"}
+    runtime.running_ids = {"api": "sha256:new-b", "web": "sha256:new-w"}
+    runtime.image_ids = {"backend": "sha256:new-b", "web": "sha256:new-w"}
+    runtime.fail_migration = True
+    with pytest.raises(release_tool.ToolError, match="database migration"):
+        release_tool.deploy(tool, yes=True, wait_seconds=0)
+    assert not [
+        command for command in runtime.commands if command[:2] == ["docker", "tag"]
+    ]
+    record = [
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in tool.config.backup_dir.glob("deploy-*.json")
+    ][-1]
+    assert record["previous_images"] == {
+        "backend": "sha256:good-b",
+        "web": "sha256:good-w",
+    }
+    assert record["recovery"]["actions"]["web"] == ("kept the existing recovery image")
+
+
+def test_preflight_reports_replaced_image_tags_without_changing_anything(
+    tmp_path, capsys
+):
+    tool, runtime = make_tool(tmp_path)
+    runtime.running_ids = {"api": "sha256:old-b", "web": "sha256:old-w"}
+    runtime.image_ids = {"backend": "sha256:new-b", "web": "sha256:new-w"}
+    runtime.preserved_ids = {"backend": "sha256:old-b", "web": "sha256:old-w"}
+    release_tool.preflight(tool)
+    output = capsys.readouterr().out
+    assert "PASS recovery images" in output
+    assert "application image tags no longer match" in output
+    assert not [
+        command for command in runtime.commands if command[:2] == ["docker", "tag"]
+    ]
+    assert not any("up -d" in " ".join(command) for command in runtime.commands)
+
+
+def test_stream_forwards_real_output_lines_to_the_sink(tmp_path):
+    tool = release_tool.Tool(make_config(tmp_path))
+    lines: list[str] = []
+    tool.stream(
+        [
+            sys.executable,
+            "-c",
+            "import sys\n"
+            "for index in range(3):\n"
+            "    print('build line', index, flush=True)\n"
+            "print('warning on stderr', file=sys.stderr, flush=True)\n",
+        ],
+        sink=lines.append,
+        timeout=60,
+    )
+    assert lines == [
+        "build line 0",
+        "build line 1",
+        "build line 2",
+        "warning on stderr",
+    ]
+
+
+def test_stream_reports_a_real_failure_and_names_the_operation(tmp_path):
+    tool = release_tool.Tool(make_config(tmp_path))
+    with pytest.raises(release_tool.ToolError) as error:
+        tool.stream(
+            [sys.executable, "-c", "import sys; print('step 1'); sys.exit(9)"],
+            sink=lambda line: None,
+            timeout=60,
+        )
+    assert "command failed (9)" in str(error.value)
+
+
+def test_deployment_log_redacts_a_streamed_secret(tmp_path):
+    path = tmp_path / "deploy-test.log"
+    log = release_tool.DeploymentLog(path)
+    log.sink("NEXUS_DB_MIGRATOR_PASSWORD=very-secret")
+    log.command(["docker", "compose", "--project-name", "x", "build", "api"])
+    text = path.read_text(encoding="utf-8")
+    assert "very-secret" not in text
+    assert "[redacted]" in text
+    assert "docker compose --project-name x build api" in text
 
 
 def test_verify_rejects_unhealthy_readiness(tmp_path):

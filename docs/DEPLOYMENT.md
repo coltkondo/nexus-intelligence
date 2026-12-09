@@ -182,6 +182,21 @@ operator changes with `git reset --hard` or `git clean` as part of a deployment.
 volume untouched because `.env` is ignored and the volume is external to Git.
 Do not create a replacement environment file.
 
+`umask 077` makes the checkout private: files are mode 0600 and directories
+mode 0700. The backend and web images normalize every copied runtime file, so
+UID 10001 and UID 101 can read them inside the container. Do not relax the
+umask and do not `chmod` the checkout to make a build pass. One file is read
+by the PostgreSQL container instead of the application images:
+`infra/postgres/30-nexus-roles.sh`. On a **new** volume, make that single file
+readable once before the first start:
+
+```bash
+chmod 0644 infra/postgres/30-nexus-roles.sh
+```
+
+An existing volume ignores the script, so the production upgrade does not need
+this change. Never make the rest of the checkout world readable.
+
 ### 4.7 Verify the checkout and apply configuration changes
 
 Confirm the release identity and the clean tree again, then compare the
@@ -228,10 +243,21 @@ unknown or newer migration is refused.
 ```
 
 `--yes` is required. `deploy.sh` repeats preflight with the same identity, takes
-the deployment lock, creates a verified backup, records the prior image IDs,
-builds `api` and `web` with the reviewed commit and UTC build date, runs
-`alembic upgrade head`, starts the stack with a readiness wait and runs live
-verification. It stops on the first failure and does not auto-rollback.
+the deployment lock, creates a verified backup, preserves the image IDs of the
+running containers, builds `api` and `web` with the reviewed commit and UTC
+build date, runs `alembic upgrade head`, starts the stack with a readiness wait
+and runs live verification. It stops on the first failure and does not
+auto-rollback.
+
+Before every major operation the tool prints a named stage: `preflight`,
+`database backup`, `preserve previous images`, `image build`,
+`database migration`, `startup` and `verification`. Build, migration and
+startup output is streamed to the operator and written line by line to
+`deploy-<stamp>.log` in the protected backup directory. The log is mode 600 and
+sanitized before it is stored. A failure message names the stage and the
+operation, for example `database migration failed: command failed (1): docker
+compose run --rm --no-deps migrate alembic upgrade head`, and is not limited to
+`docker compose --project-name`.
 
 ### 4.10 Verify independently
 
@@ -281,12 +307,25 @@ git rev-parse "${RELEASE_TAG}^{commit}"
 Expected deploy output includes:
 
 ```text
+Deployment log: /var/backups/nexus-intelligence/deploy-<stamp>.log
+==> Stage: preflight
 PASS release identity
+<== Stage complete: preflight (0.2s)
+...
+==> Stage: database backup
 Backup archive: /var/backups/nexus-intelligence/nexus-<stamp>.pgdump
 Backup checksum: /var/backups/nexus-intelligence/nexus-<stamp>.pgdump.sha256
 Restore listing verified; migration <pre-upgrade-head>
+...
+==> Stage: image build
+#1 [api internal] load build definition from Dockerfile
+...
+==> Stage: database migration
+INFO  [alembic.runtime.migration] Running upgrade <origin> -> <head>
+...
 Verification passed
 Deployment metadata: /var/backups/nexus-intelligence/deploy-<stamp>.json
+Deployment log: /var/backups/nexus-intelligence/deploy-<stamp>.log
 Known-good release recorded in last-good.json
 ```
 
@@ -461,8 +500,30 @@ Stored data remains readable. Recreate the worker without the overrides to
 resume. Do not edit the protected file merely to pause a collector.
 
 `deploy-<stamp>.json` is always written before images or schema change. A failed
-deployment records `status: failed` and never replaces `last-good.json`; the
-previous release is still the recorded rollback target.
+deployment records `status: failed`, `failed_stage`, the sanitized error and the
+stage history, and never replaces `last-good.json`; the previous release is
+still the recorded rollback target. `deploy-<stamp>.log` keeps the sanitized
+stdout and stderr from the same attempt.
+
+### 9.3 A failed build replaced the image tags
+
+A build can move `nexus-intelligence-backend:0.1.0` or
+`nexus-intelligence-web:0.1.0` to a new image and then fail before migration or
+startup. The old containers keep running their original image, but the mutable
+tag no longer names it. Do not roll back by tag in that state.
+
+- Preflight prints `NOTICE: application image tags no longer match the running
+  containers` and `NOTICE: a previous build replaced the tags ...`. It still
+  runs every database login and schema check. It changes nothing.
+- The deployment reads each running container's image ID and points
+  `prior-release` at that ID. If a `prior-release` image already exists, a retry
+  keeps it and never moves it to the newer, unverified image.
+- `deploy-<stamp>.json` records the preserved IDs in `previous_images`, and the
+  observed state in `recovery.running_images`,
+  `recovery.image_tags_at_start` and `recovery.actions`.
+- Inspect the failed stage in `deploy-<stamp>.log` before another attempt. A
+  retry rebuilds and retries the migration; it does not discard the recovery
+  image and does not modify the database by itself.
 
 ## 10. Application rollback
 
@@ -667,6 +728,8 @@ Tailscale credentials.
 | Existing data and preferences stay intact | The named volume is reused; no command removes it; browser preferences are browser-local |
 | Secrets are preserved | The protected file is never rewritten by the tooling; Compose receives only its path |
 | Failed deployments do not replace last-good | `last-good.json` is written only after verification; failed metadata is separate |
+| A failed build cannot destroy the recovery image | `prior-release` is tagged from running container image IDs; a retry never moves an existing recovery image |
+| Failed attempts keep operator evidence | Named stages, streamed sanitized output and a mode-600 `deploy-<stamp>.log` in the protected backup directory |
 | Concurrent deployments are prevented | An atomic lock file in the backup directory; rollback takes the same lock |
 | Rollback is compatibility-checked | Recorded target schema and Compose hash must match; downgrade target must equal the recorded revision |
 | Untracked files cannot enter images | Preflight requires an empty `git status --porcelain --untracked-files=all` |
@@ -686,6 +749,11 @@ live data, do not move a tag, and do not deploy a dirty checkout.
 - Document every configuration change in the release handoff and Appendix A.
 - Keep the deterministic test suite separate from live-provider smoke tests.
 - Record executed local checks in [PROGRESS.md](PROGRESS.md).
+- After a change to a Dockerfile, Compose security setting or the release
+  tooling, run `scripts/rehearse_linux_deploy.sh` from a Linux container with
+  the Docker socket. It clones a mode-0600 checkout under `umask 077`, builds
+  the real images, runs the runtime users and rehearses the full upgrade and
+  restore path. It never uses a production name, volume or port.
 - Treat the tags and commits named in the release handoff as immutable.
 - Re-read [PRODUCTION_ENVIRONMENT.md](PRODUCTION_ENVIRONMENT.md) before changing
   a port, volume, resource limit or network boundary.

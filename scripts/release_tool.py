@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -40,6 +41,10 @@ DEFAULT_RETENTION = 14
 VERIFICATION_KINDS = ("collection_present", "provider_states", "source_state")
 DEPLOY_LOCK_NAME = ".deployment.lock"
 STALE_LOCK_SECONDS = 6 * 60 * 60
+COMPOSE_GLOBAL_OPTIONS = frozenset(
+    {"--project-name", "--env-file", "-f", "--file", "--profile", "--project-directory"}
+)
+STREAMED_STAGES = frozenset({"image build", "database migration", "startup"})
 
 REDACTIONS = (
     (
@@ -66,6 +71,49 @@ class ToolError(RuntimeError):
     """A deployment check or command failed with a safe message."""
 
 
+def _popen_stream(
+    command: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str] | None,
+    timeout: int,
+    sink: Callable[[str], None],
+) -> int:
+    """Run a command and forward merged stdout and stderr line by line."""
+    process = subprocess.Popen(
+        command,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        errors="replace",
+    )
+    expired = threading.Event()
+
+    def stop() -> None:
+        expired.set()
+        process.kill()
+
+    timer = threading.Timer(max(int(timeout), 1), stop)
+    timer.daemon = True
+    timer.start()
+    try:
+        if process.stdout is None:
+            raise ToolError("command produced no output stream")
+        for line in process.stdout:
+            sink(line.rstrip("\n"))
+        returncode = process.wait()
+    finally:
+        timer.cancel()
+        if process.stdout is not None:
+            process.stdout.close()
+    if expired.is_set():
+        raise subprocess.TimeoutExpired(command, timeout)
+    return returncode
+
+
 def utc_now() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
@@ -76,6 +124,57 @@ def sanitize(text: str, *, line_limit: int = 500) -> str:
     for pattern, replacement in REDACTIONS:
         cleaned = pattern.sub(replacement, cleaned)
     return "\n".join(line[:line_limit] for line in cleaned.splitlines())
+
+
+def command_label(command: Sequence[str]) -> str:
+    """Name the operation an operator must understand, not only the prefix.
+
+    Docker Compose puts the project, environment and file options before the
+    subcommand. A failure message that stops at ``docker compose
+    --project-name`` hides what failed, so skip those options here.
+    """
+    parts = [str(part) for part in command]
+    if not parts:
+        return "command"
+    if parts[0].endswith("docker") and len(parts) > 1 and parts[1] == "compose":
+        index = 2
+        while index + 1 < len(parts) and parts[index] in COMPOSE_GLOBAL_OPTIONS:
+            index += 2
+        return "docker compose " + " ".join(parts[index : index + 5])
+    if parts[0].endswith("docker"):
+        return " ".join(parts[:4])
+    return " ".join(parts[:3])
+
+
+class DeploymentLog:
+    """Protected, sanitized record of a deployment attempt.
+
+    The log is written as each line arrives, so an interrupted build still
+    leaves the operator the output that explains the failure.
+    """
+
+    def __init__(self, path: Path):
+        self.path = path
+        _write_private_bytes(path, b"")
+
+    def write(self, text: str) -> None:
+        if not text.endswith("\n"):
+            text += "\n"
+        with self.path.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+
+    def command(self, args: Sequence[object]) -> None:
+        self.write("$ " + sanitize(" ".join(str(part) for part in args)))
+
+    def output(self, value: str) -> None:
+        for line in str(value or "").splitlines():
+            cleaned = sanitize(line)
+            if cleaned.strip():
+                print(cleaned, flush=True)
+                self.write(cleaned)
+
+    def sink(self, line: str) -> None:
+        self.output(str(line))
 
 
 def _json_bytes(payload: Any) -> bytes:
@@ -163,9 +262,11 @@ class Tool:
         self,
         config: Config | None = None,
         runner: Callable[..., subprocess.CompletedProcess[Any]] | None = None,
+        streamer: Callable[..., int] | None = None,
     ):
         self.config = config or Config.from_env()
         self.runner = runner or subprocess.run
+        self.streamer = streamer
 
     def run(
         self,
@@ -213,10 +314,41 @@ class Tool:
                 stderr = stderr.decode("utf-8", "replace")
             detail = sanitize(str(stderr or result.stdout or "")).strip()
             raise ToolError(
-                f"command failed ({result.returncode}): {' '.join(command[:3])}"
+                f"command failed ({result.returncode}): {command_label(command)}"
                 + (f"\n{detail}" if detail else "")
             )
         return result
+
+    def stream(
+        self,
+        args: Sequence[object],
+        *,
+        sink: Callable[[str], None],
+        env: dict[str, str] | None = None,
+        timeout: int = 1800,
+        allow_failure: bool = False,
+    ) -> None:
+        """Run a command and pass each output line to ``sink`` as it arrives.
+
+        Build and migration output is long. Capturing it until exit hides the
+        progress and can lose everything when the command is interrupted.
+        """
+        command = [str(part) for part in args]
+        streamer = self.streamer or _popen_stream
+        try:
+            returncode = streamer(
+                command,
+                cwd=self.config.root,
+                env=env,
+                timeout=timeout,
+                sink=sink,
+            )
+        except FileNotFoundError as error:
+            raise ToolError(f"command not found: {command[0]}") from error
+        except subprocess.TimeoutExpired as error:
+            raise ToolError(f"command timed out: {command[0]}") from error
+        if returncode and not allow_failure:
+            raise ToolError(f"command failed ({returncode}): {command_label(command)}")
 
     def compose(self, *args: object) -> list[object]:
         return [
@@ -253,6 +385,77 @@ class Tool:
         )
         value = str(result.stdout or "").strip()
         return value or None
+
+    def tag_image_id(self, reference: str) -> str | None:
+        result = self.run(
+            self.docker("image", "inspect", reference, "--format", "{{.Id}}"),
+            allow_failure=True,
+        )
+        value = str(result.stdout or "").strip()
+        return value or None
+
+    def running_image_id(self, service: str) -> str | None:
+        """Return the image ID that a running container uses.
+
+        An image tag is mutable. After a failed build the tag can name a new,
+        untested image while the container still runs the known-working image.
+        Only the container's image ID proves what is running.
+        """
+        result = self.run(self.compose("ps", "-q", service), allow_failure=True)
+        containers = str(result.stdout or "").strip().splitlines()
+        if not containers:
+            return None
+        inspect = self.run(
+            self.docker("inspect", "--format", "{{.Image}}", containers[0]),
+            allow_failure=True,
+        )
+        value = str(inspect.stdout or "").strip()
+        return value or None
+
+    def recovery_report(self) -> dict[str, dict[str, str | None]]:
+        report: dict[str, dict[str, str | None]] = {
+            "running": {},
+            "current": {},
+            "preserved": {},
+        }
+        for name, image, service in (
+            ("backend", BACKEND_IMAGE, "api"),
+            ("web", WEB_IMAGE, "web"),
+        ):
+            repository = image.rsplit(":", 1)[0]
+            report["running"][name] = self.running_image_id(service)
+            report["current"][name] = self.image_id(image)
+            report["preserved"][name] = self.tag_image_id(f"{repository}:{PRIOR_TAG}")
+        return report
+
+    def check_recovery_images(self) -> dict[str, dict[str, str | None]]:
+        """Report a replaced image tag while the old container still runs.
+
+        This check is read-only. It never changes the database, so the normal
+        schema compatibility check still runs afterwards.
+        """
+        report = self.recovery_report()
+        replaced = [
+            name
+            for name, current in report["current"].items()
+            if current
+            and report["running"].get(name)
+            and current != report["running"][name]
+        ]
+        if replaced:
+            print(
+                "NOTICE: application image tags no longer match the running "
+                f"containers for {', '.join(sorted(replaced))}."
+            )
+            print(
+                "NOTICE: a previous build replaced the tags and the old "
+                "containers are still running. The deployment preserves the "
+                f"running image IDs and will not overwrite an existing "
+                f"{PRIOR_TAG} tag."
+            )
+        elif any(report["preserved"].values()):
+            print(f"NOTICE: recovery images are tagged {PRIOR_TAG}.")
+        return report
 
     def image_revision(self, image: str) -> str | None:
         result = self.run(
@@ -512,6 +715,7 @@ def preflight(
         ("compose rendering", tool.check_compose),
         ("loopback port", tool.check_port),
         ("database volume", tool.check_volume),
+        ("recovery images", tool.check_recovery_images),
         ("disk headroom", tool.check_disk),
         ("application database login", lambda: tool.check_database("app")),
         ("migration database login", lambda: tool.check_database("migrator")),
@@ -732,20 +936,116 @@ def prune_backups(
     return result
 
 
-def _tag_previous_images(tool: Tool, metadata: dict[str, Any]) -> dict[str, str | None]:
-    previous = {
-        "backend": tool.image_id(BACKEND_IMAGE),
-        "web": tool.image_id(WEB_IMAGE),
-    }
+def _preserve_previous_images(
+    tool: Tool, metadata: dict[str, Any], log: DeploymentLog
+) -> dict[str, str | None]:
+    """Preserve the images that are actually running, not the mutable tags.
+
+    A failed build can move ``0.1.0`` to a new image while the old containers
+    keep running. Tagging the mutable name in that state would destroy the only
+    known-working recovery image. The running container image ID wins, and an
+    existing ``prior-release`` image is never replaced by a later attempt.
+    """
+    report = tool.recovery_report()
+    images: dict[str, str | None] = {}
+    actions: dict[str, str] = {}
     for name, image in (("backend", BACKEND_IMAGE), ("web", WEB_IMAGE)):
-        identifier = previous[name]
-        if identifier:
-            # The image already ends with its version tag, so append the
-            # preservation tag to the repository name instead.
-            repository = image.rsplit(":", 1)[0]
-            tool.run(tool.docker("tag", identifier, f"{repository}:{PRIOR_TAG}"))
-    metadata["images"] = previous
-    return previous
+        repository = image.rsplit(":", 1)[0]
+        running = report["running"][name]
+        current = report["current"][name]
+        preserved = report["preserved"][name]
+        target = running or current
+        if preserved and target and preserved != target:
+            actions[name] = "kept the existing recovery image"
+            images[name] = preserved
+            log.write(
+                f"Recovery image {repository}:{PRIOR_TAG} stays at {preserved}; "
+                f"the image tag currently names {target}."
+            )
+            continue
+        if target:
+            tool.run(tool.docker("tag", target, f"{repository}:{PRIOR_TAG}"))
+            actions[name] = (
+                "tagged the running image" if running else "tagged the existing image"
+            )
+            images[name] = target
+            log.write(f"Recovery image {repository}:{PRIOR_TAG} -> {target}")
+        else:
+            actions[name] = "no image available yet"
+            images[name] = preserved
+    metadata["previous_images"] = images
+    metadata["recovery"] = {
+        "tag": PRIOR_TAG,
+        "running_images": report["running"],
+        "image_tags_at_start": report["current"],
+        "existing_recovery_images": report["preserved"],
+        "actions": actions,
+    }
+    return images
+
+
+def _begin_stage(
+    metadata: dict[str, Any], metadata_path: Path, log: DeploymentLog, name: str
+) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "name": name,
+        "status": "running",
+        "started_at": utc_now(),
+    }
+    metadata.setdefault("stages", []).append(entry)
+    _write_private(metadata_path, metadata)
+    log.write("")
+    log.write(f"==> STAGE: {name}")
+    print(f"==> Stage: {name}", flush=True)
+    return entry
+
+
+def _end_stage(
+    metadata: dict[str, Any],
+    metadata_path: Path,
+    log: DeploymentLog,
+    entry: dict[str, Any],
+    *,
+    status: str = "passed",
+) -> None:
+    entry["status"] = status
+    entry["finished_at"] = utc_now()
+    try:
+        started = datetime.fromisoformat(entry["started_at"].replace("Z", "+00:00"))
+        entry["duration_seconds"] = round(
+            (datetime.now(UTC) - started).total_seconds(), 3
+        )
+    except ValueError:
+        entry["duration_seconds"] = None
+    _write_private(metadata_path, metadata)
+    log.write(f"<== STAGE: {entry['name']} {status} ({entry['duration_seconds']}s)")
+    print(
+        f"<== Stage complete: {entry['name']} ({entry['duration_seconds']}s)",
+        flush=True,
+    )
+
+
+def _stage_command(
+    tool: Tool,
+    log: DeploymentLog,
+    entry: dict[str, Any],
+    args: Sequence[object],
+    *,
+    env: dict[str, str] | None = None,
+    timeout: int = 180,
+) -> None:
+    """Run a stage command and report its name when it fails."""
+    log.command(args)
+    try:
+        if entry["name"] in STREAMED_STAGES:
+            tool.stream(args, sink=log.sink, env=env, timeout=timeout)
+        else:
+            result = tool.run(args, env=env, timeout=timeout)
+            log.output(str(result.stdout or ""))
+            if result.stderr:
+                log.output(str(result.stderr))
+    except ToolError as error:
+        raise ToolError(f"{entry['name']} failed: {error}") from error
 
 
 def _wait_for_ready(
@@ -1030,43 +1330,75 @@ def _deploy_locked(
     expect_commit: str | None = None,
     expect_tag: str | None = None,
 ) -> dict[str, Any]:
-    manifest = preflight(tool, expect_commit=expect_commit, expect_tag=expect_tag)
-    backup = create_backup(tool, label="pre-deploy")
-    commit = tool.git_commit()
-    build_date = utc_now()
-    previous_release = _safe_api(tool, "/api/release")
-    from_migration = tool.migration_current()
-    previous = _tag_previous_images(tool, {})
-    environment = os.environ.copy()
-    environment["NEXUS_GIT_COMMIT"] = commit
-    environment["NEXUS_BUILD_DATE"] = build_date
+    backup_dir = tool.config.backup_dir
+    backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    backup_dir.chmod(0o700)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    metadata_path = tool.config.backup_dir / f"deploy-{stamp}.json"
-    metadata = {
+    metadata_path = backup_dir / f"deploy-{stamp}.json"
+    log_path = backup_dir / f"deploy-{stamp}.log"
+    log = DeploymentLog(log_path)
+    metadata: dict[str, Any] = {
         "status": "started",
         "created_at": utc_now(),
-        "version": manifest["version"],
-        "commit": commit,
         "release_ref": expect_tag or expect_commit,
         "release_tag": expect_tag,
-        "git_describe": tool.output(
-            tool.git("describe", "--tags", "--always"), allow_failure=True
-        ),
-        "build_date": build_date,
-        "from_migration": from_migration,
-        "target_migration": manifest["migration"],
-        "compose_sha256": _sha256(tool.config.compose_file),
-        "previous_release": previous_release,
-        "backup": backup["dump"],
-        "backup_sha256": backup["sha256"],
-        "backup_metadata": backup,
-        "previous_images": previous,
+        "stages": [],
+        "log": log_path.name,
     }
     # Persist intent before changing images or the database. A process failure
     # must not erase the evidence needed to recover or diagnose the attempt.
     _write_private(metadata_path, metadata)
+    current_stage: dict[str, Any] | None = None
+    print(f"Deployment log: {log_path}", flush=True)
     try:
-        tool.run(
+        current_stage = _begin_stage(metadata, metadata_path, log, "preflight")
+        manifest = preflight(tool, expect_commit=expect_commit, expect_tag=expect_tag)
+        _end_stage(metadata, metadata_path, log, current_stage)
+        current_stage = None
+
+        current_stage = _begin_stage(metadata, metadata_path, log, "database backup")
+        backup = create_backup(tool, label="pre-deploy")
+        commit = tool.git_commit()
+        build_date = utc_now()
+        previous_release = _safe_api(tool, "/api/release")
+        from_migration = tool.migration_current()
+        metadata.update(
+            {
+                "version": manifest["version"],
+                "commit": commit,
+                "git_describe": tool.output(
+                    tool.git("describe", "--tags", "--always"),
+                    allow_failure=True,
+                ),
+                "build_date": build_date,
+                "from_migration": from_migration,
+                "target_migration": manifest["migration"],
+                "compose_sha256": _sha256(tool.config.compose_file),
+                "previous_release": previous_release,
+                "backup": backup["dump"],
+                "backup_sha256": backup["sha256"],
+                "backup_metadata": backup,
+            }
+        )
+        _end_stage(metadata, metadata_path, log, current_stage)
+        current_stage = None
+
+        current_stage = _begin_stage(
+            metadata, metadata_path, log, "preserve previous images"
+        )
+        _preserve_previous_images(tool, metadata, log)
+        _end_stage(metadata, metadata_path, log, current_stage)
+        current_stage = None
+
+        environment = os.environ.copy()
+        environment["NEXUS_GIT_COMMIT"] = commit
+        environment["NEXUS_BUILD_DATE"] = build_date
+
+        current_stage = _begin_stage(metadata, metadata_path, log, "image build")
+        _stage_command(
+            tool,
+            log,
+            current_stage,
             tool.compose("build", "api", "web"),
             env=environment,
             timeout=1800,
@@ -1075,8 +1407,14 @@ def _deploy_locked(
             "backend": tool.image_id(BACKEND_IMAGE),
             "web": tool.image_id(WEB_IMAGE),
         }
-        _write_private(metadata_path, metadata)
-        tool.run(
+        _end_stage(metadata, metadata_path, log, current_stage)
+        current_stage = None
+
+        current_stage = _begin_stage(metadata, metadata_path, log, "database migration")
+        _stage_command(
+            tool,
+            log,
+            current_stage,
             tool.compose(
                 "run",
                 "--rm",
@@ -1088,21 +1426,47 @@ def _deploy_locked(
             ),
             timeout=600,
         )
-        tool.run(
+        _end_stage(metadata, metadata_path, log, current_stage)
+        current_stage = None
+
+        current_stage = _begin_stage(metadata, metadata_path, log, "startup")
+        _stage_command(
+            tool,
+            log,
+            current_stage,
             tool.compose("up", "-d", "--wait", "--wait-timeout", "180"),
             env=environment,
             timeout=360,
         )
+        _end_stage(metadata, metadata_path, log, current_stage)
+        current_stage = None
+
+        current_stage = _begin_stage(metadata, metadata_path, log, "verification")
         verify_result = verify(tool, wait_seconds=wait_seconds)
+        _end_stage(metadata, metadata_path, log, current_stage)
+        current_stage = None
     except Exception as error:
+        failed_stage = current_stage["name"] if current_stage else "unknown"
+        if current_stage is not None and current_stage.get("status") == "running":
+            _end_stage(metadata, metadata_path, log, current_stage, status="failed")
         metadata["status"] = "failed"
+        metadata["failed_stage"] = failed_stage
         metadata["error"] = sanitize(str(error))[:1000]
         metadata["failed_at"] = utc_now()
         _write_private(metadata_path, metadata)
+        log.write(f"FAILED during {failed_stage}: {sanitize(str(error))}")
         print(
-            "Deployment did not complete. Previous images are tagged "
-            f"{PRIOR_TAG}. Inspect logs with scripts/diagnostics.sh; do not run "
-            "a destructive rollback without a verified backup.",
+            f"Deployment failed during stage: {failed_stage}\n"
+            f"Reason: {sanitize(str(error))}\n"
+            f"Deployment log: {log_path}\n"
+            f"Deployment metadata: {metadata_path}",
+            file=sys.stderr,
+        )
+        print(
+            f"Previous images that ran before this attempt are tagged "
+            f"{PRIOR_TAG} and are not replaced by a retry. Inspect logs with "
+            "scripts/diagnostics.sh; do not run a destructive rollback without "
+            "a verified backup.",
             file=sys.stderr,
         )
         raise
@@ -1110,8 +1474,10 @@ def _deploy_locked(
     metadata["verified_at"] = utc_now()
     metadata["verification"] = verify_result
     _write_private(metadata_path, metadata)
-    _write_private(tool.config.backup_dir / "last-good.json", metadata)
+    _write_private(backup_dir / "last-good.json", metadata)
+    log.write("Deployment verified; last-good.json recorded.")
     print(f"Deployment metadata: {metadata_path}")
+    print(f"Deployment log: {log_path}")
     print("Known-good release recorded in last-good.json")
     return metadata
 

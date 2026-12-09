@@ -1018,3 +1018,103 @@ accessed and no production value was used.
 | Release endpoint | `/api/release` reported version `0.1.0`, migration `0008_storm_alert_intelligence`, `source: image` and the commit under test. |
 | Prior images | `nexus-intelligence-backend:prior-release` and `nexus-intelligence-web:prior-release` were created from the pre-build images. |
 | Restore rehearsal | The pre-upgrade archive restored into a disposable PostGIS container at `0002_earthquakes`. A post-upgrade archive restored at `0008_storm_alert_intelligence` with `worker_runs=3`, `airports=2`, `earthquakes=216`, `storm_stations=2` and `storm_raster_frames=182`. |
+
+## Production hotfix — Linux checkout permissions and deployment resilience
+
+Corrected the release on December 9, 2026 after production deployment of
+`release-2026-12-08.4` failed during migration with the database at
+`0002_earthquakes`. The production checkout was cloned under `umask 077`, so
+application files were mode 0600 and source directories mode 0700. The backend
+image copied those modes and ran as UID 10001, which could not read
+`/app/alembic.ini` or `/app/app/__init__.py`; the web image copied `nginx.conf`
+as mode 0600 while Nginx runs as UID 101. Production was not accessed and no
+production configuration, database, volume or safeguard was changed.
+
+### Corrected
+
+- The backend Dockerfile normalizes `/app/app`, `/app/migrations`,
+  `/app/alembic.ini` and `/app/.venv` with `chmod a+rX`/`a+r` before
+  `USER 10001:10001`, and proves the three critical paths are readable during
+  the build. Root ownership, the non-root runtime user and the read-only root
+  filesystem are unchanged.
+- The web Dockerfile copies `nginx.conf` with `--chmod=0644` and the compiled
+  assets with `--chmod=0755`, then normalizes the configuration and the asset
+  tree as root before restoring `USER 101:101`. Nginx never runs as root.
+- Deployment now prints a named stage before every major operation:
+  `preflight`, `database backup`, `preserve previous images`, `image build`,
+  `database migration`, `startup` and `verification`.
+- Build, migration and startup output is streamed to the operator and written
+  line by line to `deploy-<stamp>.log` (mode 0600) in the protected backup
+  directory. Every line is sanitized before storage.
+- A failure names the stage and the real operation, for example `database
+  migration failed: command failed (1): docker compose run --rm --no-deps
+  migrate alembic upgrade head`, instead of only `docker compose
+  --project-name`.
+- `deploy-<stamp>.json` now records every stage with its status, start, finish
+  and duration, plus `failed_stage` when an attempt stops.
+- Recovery images are tagged from the image ID of the running container, not
+  from the mutable `0.1.0` tag. If a build moved the tag and then failed, the
+  container still proves which image is known-working.
+- A retry never moves an existing `prior-release` image to a newer, unverified
+  image. The deployment record keeps the preserved IDs and the observed
+  running, tagged and recovery images.
+- Preflight reports a replaced image tag while the old container still runs,
+  and keeps every database login and schema compatibility check enabled. The
+  check is read-only.
+- `docs/DEPLOYMENT.md` and `docs/QUICK_DEPLOY.md` explain restrictive checkout
+  permissions, the one readable database role bootstrap file on a new volume,
+  the stage log, and failed-deployment recovery when image tags were replaced.
+- `scripts/rehearse_linux_deploy.sh` repeats the Linux checkout, image build,
+  runtime-user, upgrade and restore rehearsal without production names.
+
+### Verification
+
+Verified locally with Docker Desktop 29.1.3 using Linux containers on
+December 9, 2026. Production was not accessed.
+
+| Check | Result |
+| --- | --- |
+| Backend suite | **340 passed, 1 skipped, 2 warnings**. The skip is the isolated PostgreSQL regression unless `NEXUS_TEST_DATABASE_URL` is set. |
+| Release tooling | **61 cases passed** across the release-tool, restore-rehearsal, environment and manifest files. New cases cover a failed deployment after the build moved the tags, a retry that must not move an existing recovery image, preflight reporting, real streamed output and log redaction. |
+| Backend quality | Ruff lint and format check passed for **79 backend and script files**. |
+| Frontend | The production image built from the restrictive checkout. The image was not run through the browser suite in this hotfix. |
+
+### Real Linux rehearsal
+
+The rehearsal ran in a disposable `docker:29-cli` container with the Docker
+socket, a Linux volume and a real checkout cloned under `umask 077`. The
+disposable Compose project was `nexus-5h-linux`, the volume
+`nexus-5h-linux_postgres` and the loopback port 18091. No production name,
+volume, port or environment value was used.
+
+| Check | Result |
+| --- | --- |
+| Restrictive checkout | Every file was mode 0600 and every directory mode 0700. `backend/Dockerfile` and `backend/alembic.ini` were 0600; `scripts/deploy.sh` was 0700. |
+| Images | The backend and web production Dockerfiles built from that checkout. The web build initially failed because the base image's `USER nginx` applied to the normalization step; an explicit temporary `USER root` before the modes step and `USER 101:101` after it corrected the build. |
+| Python as UID 10001 | `import app.api, app.worker` passed. `alembic.ini` reported `script_location=/app/migrations`. The migration directory exposed 8 revisions. `uvicorn` 0.55.0 was importable. All runs used a read-only root filesystem, `/tmp` tmpfs, `--cap-drop ALL` and `no-new-privileges`. |
+| Nginx as UID 101 | `nginx -t` passed. `default.conf` and `index.html` were readable. The server returned `index.html` and `assets/Airports-Dtlv3Wmv.js` at `127.0.0.1:18091`. |
+| Starting schema | A disposable PostgreSQL/PostGIS volume was upgraded to `0002_earthquakes`, the production schema, and `nexus.worker_runs` was seeded with 2 rows. |
+| Preflight | Every check passed against the restrictive checkout. |
+| Deployment | All 7 stages passed: preflight 3.148 s, database backup 5.349 s, preserve previous images 0.394 s, image build 2.893 s, database migration 2.363 s, startup 25.250 s and verification 2.172 s. |
+| Backup | `create_backup()` wrote a 13,754-byte archive, a SHA-256 sidecar and metadata. `pg_restore -l` read the archive through `stdin`. |
+| Streamed log | `deploy-20261209T010457Z.log` is mode 0600, 12,756 bytes and contains seven stage markers plus BuildKit and Alembic lines. |
+| Recovery images | The first deployment tagged `prior-release` from the ID of the running web container and from the current backend image. The second deployment kept both existing recovery images. |
+| Verification | `deployment: verified`, version `0.1.0`, both image revisions equal to `36ad5543355852afcff69abcee54a2491a7b9521`, migration `0008_storm_alert_intelligence`, `live_data: fresh`. ATLAS and SKYLINE were fresh, 4 airports were present and all four STORM providers were fresh. |
+| Security | `api` and `worker` ran as `10001:10001`; `web` ran as `101:101`. All three had `read_only=true`, `cap_drop=[ALL]` and `security_opt=[no-new-privileges:true]`. `compose config --quiet` passed. |
+| Repeat deployment | A second deployment at `0008_storm_alert_intelligence` passed every stage in 2.671–26.295 s and kept the original recovery images. |
+| Post-upgrade backup | 165,950 bytes with a verified SHA-256 sidecar. |
+| Restore rehearsal at 0002 | Restored the pre-upgrade archive: `worker_runs=2`, `earthquakes=0`. |
+| Restore rehearsal at 0008 | Restored the post-upgrade archive: `worker_runs=3`, `airports=4`, `earthquakes=232`, `storm_stations=4`, `storm_alerts=1`, `storm_raster_frames=182`. |
+
+The rehearsal ran from a snapshot of the reviewed tree. The release commit
+contains the same application, image and script files plus this evidence
+section and the documentation changes above.
+
+### Outstanding production checks
+
+The production host was not accessed. The operator must run the deployment
+from [QUICK_DEPLOY.md](QUICK_DEPLOY.md) at `release-2026-12-08.5`, confirm the
+migration from `0002_earthquakes` to `0008_storm_alert_intelligence`, the
+streamed stage output, the deployment log, the preserved recovery images and
+the acceptance checks in
+[PRODUCTION_VERIFICATION.md](PRODUCTION_VERIFICATION.md).
